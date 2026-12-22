@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import '../config/app_config.dart';
 import 'desktop_controller.dart';
 
 const _supportedProtocolVersions = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -30,7 +31,7 @@ class McpHandler {
   McpHandler({
     required this.listTools,
     required this.callTool,
-    this.serverVersion = '1.0.0',
+    this.serverVersion = AppConfig.version,
   });
 
   String clientName(String? sessionId) =>

@@ -20,6 +20,7 @@ Either way, every action appears in one activity log, and one button or hotkey s
 | Element finding: accessibility tree | ✅ | Exact positions for standard macOS controls |
 | Element finding: vision | ✅ | Grounding models via OpenRouter; 10/10 on the synthetic test for every preset |
 | Built-in agent | ✅ | Tool calling via OpenRouter; sees its screenshots |
+| App permissions | ✅ | Allow / Ask first / Block per app; messaging, mail and terminals ask first |
 | Stop control | ✅ | Button and global hotkey ⌃⌥⌘. |
 | Task history | ✅ | Isar database |
 
@@ -116,6 +117,7 @@ All coordinates are **screen points** with `0,0` at the top-left of the main dis
 
 ### Safety
 
+- **App permissions** (Agent connection): each app is **Allow**, **Ask first** or **Block**. Messaging, mail, terminals, System Settings and password apps start as **Ask first**: NextDesk shows the exact action (for example `Type "Hello…"` in Telegram) and waits for **Allow once**, **Allow for 10 min** or **Deny**. No answer within 90 seconds counts as Deny. The check uses the app that will actually receive the input, and refuses the action if it can't tell which app that is. Agents can never control NextDesk itself.
 - The server listens on `127.0.0.1` only, needs the bearer token on every request, and rejects requests from web pages (non-local `Origin`).
 - **Stop all control** (in Agent connection) or **⌃⌥⌘.** (Control-Option-Command-Period) in any app makes every acting tool refuse until you resume. Read-only tools keep working, so agents can report what they see.
 - Every action, from any agent, is listed in the activity log.
@@ -189,6 +191,22 @@ test/                                # Unit tests; test/live calls OpenRouter
 flutter test          # unit tests (no network)
 flutter analyze
 ```
+
+## 📦 Releasing
+
+Bump `version` in `pubspec.yaml` and `AppConfig.version` (a test checks they match), update `CHANGELOG.md`, then run the **Create Github Release** workflow. It tests, builds, and packages the DMG with `installer/package_macos.sh`.
+
+To ship a signed and notarized DMG, add these repository secrets. Without them the workflow builds an unsigned DMG and warns:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE` | base64 of your **Developer ID Application** certificate exported as .p12 |
+| `MACOS_CERTIFICATE_PASSWORD` | the .p12 password |
+| `APPLE_ID` | Apple ID email for notarization |
+| `APPLE_APP_PASSWORD` | an app-specific password for that Apple ID |
+| `APPLE_TEAM_ID` | your 10-character team id |
+
+Signing matters beyond Gatekeeper: macOS ties the Accessibility and Screen Recording permissions to the app's signature, so unsigned builds make users grant them again after every update.
 
 ## 🤝 Contributing
 

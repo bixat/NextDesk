@@ -3,6 +3,9 @@
 /// Store your API keys and configuration here.
 /// For production, use environment variables or secure storage.
 class AppConfig {
+  /// Keep in step with `version` in pubspec.yaml.
+  static const String version = '2.0.0';
+
   /// OpenRouter API Key
   /// Get your API key from: https://openrouter.ai/keys
   static const String openRouterApiKey =

@@ -40,7 +40,7 @@ jobs:
             build_target: macos
             build_path: build/macos/Build/Products/Release
             asset_extension: .dmg
-            asset_content_type: application/vnd.appimage
+            asset_content_type: application/x-apple-diskimage
           # - os: windows-latest
           #   target: Windows
           #   build_target: windows
@@ -74,8 +74,11 @@ jobs:
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
       - run: flutter create .
       - run: flutter pub get
-      # Build the application.
-      - run: flutter build -v ${{ matrix.build_target }} --release --dart-define=QWEN_API_KEY=${{ secrets.QWEN_API_KEY }} --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+      - run: flutter test
+      # Build the application. No API keys are built in: users add their own
+      # OpenRouter key in Settings, and anything compiled in could be
+      # extracted from the download.
+      - run: flutter build -v ${{ matrix.build_target }} --release
 
       # Package the build.
       - name: Copy VC redistributables to release directory for Windows
@@ -89,14 +92,15 @@ jobs:
         if: matrix.target == 'Linux'
         run: tar czf $GITHUB_WORKSPACE/NextDesk${{ matrix.target }}.tar.gz *
         working-directory: ${{ matrix.build_path }}
-      - name: Setup Node.js environment
-        uses: actions/setup-node@v2
-      - name: Convert build to dmg for macOS
+      - name: Sign, package and notarize for macOS
         if: matrix.target == 'macOS'
-        run: npm install -g appdmg
-      - name: run appdmg
-        if: matrix.target == 'macOS'
-        run: appdmg installer/dmg_creator/config.json $GITHUB_WORKSPACE/NextDesk${{ matrix.target }}.dmg
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: installer/package_macos.sh $GITHUB_WORKSPACE/NextDesk${{ matrix.target }}.dmg
       - name: Compress build for Windows
         if: matrix.target == 'Windows'
         run: compress-archive -Path * -DestinationPath ${env:GITHUB_WORKSPACE}\NextDesk${{ matrix.target }}.zip
