@@ -1,176 +1,106 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:http/http.dart' as http;
-import '../models/detection_result.dart';
 import '../config/app_config.dart';
+import '../models/detection_result.dart';
 import 'config_service.dart';
+import 'grounding.dart';
+import 'screen_capture_service.dart';
 
-/// Element Position Detection Service using OpenRouter Vision API
+/// Finds UI elements in a screenshot with a grounding model on OpenRouter and
+/// returns their position in screen points, ready for the mouse.
 class VisionService {
   static const String _openRouterApiUrl =
-      "https://openrouter.ai/api/v1/chat/completions";
+      'https://openrouter.ai/api/v1/chat/completions';
 
-  /// Detects the pixel coordinates of UI elements in a screenshot.
-  /// Uses OpenRouter.
-  static Future<DetectionResult> detectElementPosition(Uint8List imageBytes,
-      String elementDescription, ConfigService? config) async {
-    final openRouterKey =
-        config?.openRouterApiKey ?? AppConfig.openRouterApiKey;
+  static Future<DetectionResult> detectElementPosition(
+    ScreenFrame frame,
+    String elementDescription,
+    ConfigService? config,
+  ) async {
+    final apiKey = config?.openRouterApiKey ?? AppConfig.openRouterApiKey;
+    if (apiKey.isEmpty) {
+      return DetectionResult.error('OpenRouter API key is not configured');
+    }
+    final model = config?.groundingModel ?? GroundingModel.defaultModel;
 
-    return _detectWithOpenRouter(imageBytes, elementDescription, openRouterKey);
-  }
+    final prompt = buildGroundingPrompt(elementDescription, model,
+        imageWidth: frame.imageWidth, imageHeight: frame.imageHeight);
 
-  /// Detects the pixel coordinates of UI elements using OpenRouter Vision API.
-  static Future<DetectionResult> _detectWithOpenRouter(
-      Uint8List imageBytes, String elementDescription, String apiKey) async {
+    final http.Response response;
     try {
-      final base64Image = base64Encode(imageBytes);
-
-      // Prepare the prompt
-      final prompt = '''Analyze the provided screenshot.
-Find the center pixel coordinates of the element described as: "$elementDescription".
-
-Provide a brief description of what you see in the screenshot.
-If the exact element is not found but a similar alternative exists, explicitly mention both in the description.
-
-Return your response in this exact JSON format:
-{
-  "x": <integer>,
-  "y": <integer>,
-  "confidence": <float between 0.0 and 1.0>,
-  "screenshot_description": <string>,
-  "image_size": {
-    "width": <integer>,
-    "height": <integer>
-  }
-}''';
-
-      final requestBody = {
-        "model": "google/gemini-3-pro-preview",
-        "messages": [
-          {
-            "role": "user",
-            "content": [
-              {
-                "type": "text",
-                "text": prompt,
-              },
-              {
-                "type": "image_url",
-                "image_url": {
-                  "url": "data:image/png;base64,$base64Image",
+      response = await http
+          .post(
+            Uri.parse(_openRouterApiUrl),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $apiKey',
+              'HTTP-Referer': 'https://bixat.dev/products/nextdesk',
+              'X-Title': 'NextDesk',
+            },
+            body: jsonEncode({
+              'model': model.id,
+              'temperature': 0,
+              'max_tokens': 300,
+              'messages': [
+                {
+                  'role': 'user',
+                  'content': [
+                    {
+                      'type': 'image_url',
+                      'image_url': {
+                        'url': 'data:image/png;base64,${base64Encode(frame.png)}'
+                      }
+                    },
+                    {'type': 'text', 'text': prompt},
+                  ]
                 }
-              }
-            ]
-          }
-        ]
-      };
-
-      // Make API request
-      final response = await http.post(
-        Uri.parse(_openRouterApiUrl),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $apiKey',
-          'HTTP-Referer': 'https://bixat.dev/products/nextdesk',
-          'X-Title': 'NextDesk',
-        },
-        body: jsonEncode(requestBody),
-      );
-
-      if (response.statusCode != 200) {
-        return DetectionResult(
-          status: "error",
-          errorMessage:
-              "OpenRouter API request failed with status: ${response.statusCode}\nResponse: ${response.body}",
-          x: null,
-          y: null,
-          confidence: 0.0,
-          imageSize: null,
-        );
-      }
-
-      // Parse response
-      final responseData = jsonDecode(response.body);
-      final choices = responseData['choices'] as List?;
-
-      if (choices == null || choices.isEmpty) {
-        return DetectionResult(
-          status: "error",
-          errorMessage: "No response from OpenRouter API",
-          x: null,
-          y: null,
-          confidence: 0.0,
-          imageSize: null,
-        );
-      }
-
-      final message = choices[0]['message'];
-      final content = message['content'] as String;
-
-      // Parse JSON response
-      try {
-        final parsedResult = jsonDecode(content) as Map<String, dynamic>;
-        final xCoord = parsedResult['x'];
-        final yCoord = parsedResult['y'];
-        final confidence = parsedResult['confidence'];
-        final screenshotDesc =
-            parsedResult['screenshot_description'] as String?;
-        final imageSize = parsedResult['image_size'];
-
-        if (xCoord != null && yCoord != null) {
-          return DetectionResult(
-            status: "success",
-            x: xCoord is int ? xCoord : int.parse(xCoord.toString()),
-            y: yCoord is int ? yCoord : int.parse(yCoord.toString()),
-            screenshotDescription: screenshotDesc ?? elementDescription,
-            confidence: confidence is double
-                ? confidence
-                : (confidence != null
-                    ? double.parse(confidence.toString())
-                    : 0.9),
-            imageSize: imageSize != null
-                ? {
-                    'width': imageSize['width'] as int,
-                    'height': imageSize['height'] as int,
-                  }
-                : null,
-          );
-        } else {
-          return DetectionResult(
-            status: "error",
-            errorMessage:
-                "Element not found by OpenRouter Vision API or coordinates are null",
-            x: null,
-            y: null,
-            screenshotDescription: screenshotDesc,
-            confidence: 0.0,
-            imageSize: imageSize != null
-                ? {
-                    'width': imageSize['width'] as int,
-                    'height': imageSize['height'] as int,
-                  }
-                : null,
-          );
-        }
-      } catch (jsonError) {
-        return DetectionResult(
-          status: "error",
-          errorMessage: "OpenRouter API returned invalid JSON: $content",
-          x: null,
-          y: null,
-          confidence: 0.0,
-        );
-      }
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
     } catch (e) {
+      return DetectionResult.error('Vision request failed: $e');
+    }
+
+    if (response.statusCode != 200) {
+      return DetectionResult.error(
+          'Vision model ${model.id} returned ${response.statusCode}: ${response.body}');
+    }
+
+    final String content;
+    try {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      content = (data['choices'] as List).first['message']['content'] as String;
+    } catch (_) {
+      return DetectionResult.error(
+          'Vision model ${model.id} sent an unexpected response: ${response.body}');
+    }
+
+    final answer = parseGroundingAnswer(content);
+    if (answer.point == null) {
       return DetectionResult(
-        status: "error",
+        status: 'not_found',
+        screenshotDescription: answer.description,
         errorMessage:
-            "Failed to detect element position using OpenRouter: ${e.toString()}",
-        x: null,
-        y: null,
-        confidence: 0.0,
+            'Element "$elementDescription" was not found on screen. Model said: $content',
+        model: model.id,
       );
     }
+
+    final point = toScreenPoint(
+      answer.point!,
+      model.format,
+      imageWidth: frame.imageWidth,
+      imageHeight: frame.imageHeight,
+      screenWidth: frame.screenWidth,
+      screenHeight: frame.screenHeight,
+    );
+    return DetectionResult(
+      status: 'success',
+      x: point.x,
+      y: point.y,
+      screenshotDescription: answer.description,
+      model: model.id,
+    );
   }
 }

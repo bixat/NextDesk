@@ -47,8 +47,8 @@ Output format:
 Operating System: $os
 Provide the most commonly used and reliable shortcuts.''';
 
-      return await _fetchWithOpenRouter(
-          systemPrompt, userPrompt, openRouterKey);
+      return await _fetchWithOpenRouter(systemPrompt, userPrompt,
+          openRouterKey, config?.agentModel ?? ConfigService.defaultAgentModel);
     } catch (e) {
       return {
         'success': false,
@@ -59,10 +59,10 @@ Provide the most commonly used and reliable shortcuts.''';
   }
 
   static Future<Map<String, dynamic>> _fetchWithOpenRouter(
-      String systemPrompt, String userPrompt, String apiKey) async {
+      String systemPrompt, String userPrompt, String apiKey, String model) async {
     try {
       final requestBody = {
-        "model": "google/gemini-3-flash-preview",
+        "model": model,
         "messages": [
           {"role": "system", "content": systemPrompt},
           {"role": "user", "content": userPrompt}

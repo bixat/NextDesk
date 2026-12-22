@@ -1,22 +1,24 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import '../services/openrouter_service.dart';
 import 'package:isar/isar.dart' hide Schema;
 import 'package:path_provider/path_provider.dart';
-import '../models/task.dart';
 import '../models/react_agent_state.dart';
+import '../models/task.dart';
 import '../services/automation_service.dart';
-// import '../services/gemini_service.dart';
 import '../services/config_service.dart';
+import '../services/desktop_controller.dart';
+import '../services/native_bridge.dart';
+import '../services/openrouter_service.dart';
 
-/// Main application state provider
+/// Runs NextDesk's own agent and keeps the task history.
 class AppState extends ChangeNotifier {
   OpenRouterService? _model;
   late Isar _isar;
   late AutomationService _automationService;
   final ReActAgentState _agentState = ReActAgentState();
   final ConfigService? config;
+  final DesktopController controller;
 
   List<Task> tasks = [];
   Task? currentTask;
@@ -29,102 +31,76 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> executionLog = [];
   List<String> thoughtLog = [];
 
-  // User prompt handling
   Future<String> Function(String question)? _userPromptCallback;
+
+  AppState({this.config, required this.controller}) {
+    _automationService = _buildAutomationService();
+    controller.addListener(_onControllerChanged);
+    _initializeServices();
+  }
+
+  AutomationService _buildAutomationService() => AutomationService(
+        controller: controller,
+        config: config,
+        onUserPrompt: _userPromptCallback,
+        onStatusUpdate: (msg) {
+          status = msg;
+          notifyListeners();
+        },
+      );
+
+  void _onControllerChanged() {
+    // The stop button or hotkey also ends NextDesk's own task.
+    if (controller.isPaused && isExecuting && !shouldStop) stopExecution();
+    final frame = controller.lastFrame?.jpeg;
+    if (frame != null && !identical(frame, lastScreenshot)) {
+      lastScreenshot = frame;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
 
   void setUserPromptCallback(
       Future<String> Function(String question) callback) {
     _userPromptCallback = callback;
-    // Update automation service with the callback
-    _automationService = AutomationService(
-      onStatusUpdate: (msg) {
-        status = msg;
-        notifyListeners();
-      },
-      onScreenshotTaken: () {
-        lastScreenshot = _automationService.lastScreenshot;
-        notifyListeners();
-      },
-      onUserPrompt: _userPromptCallback,
-      config: config,
-    );
-  }
-
-  AppState({this.config}) {
-    _automationService = AutomationService(
-      onStatusUpdate: (msg) {
-        status = msg;
-        notifyListeners();
-      },
-      onScreenshotTaken: () {
-        lastScreenshot = _automationService.lastScreenshot;
-        notifyListeners();
-      },
-      onUserPrompt: _userPromptCallback,
-      config: config,
-    );
-    _initializeServices();
+    _automationService = _buildAutomationService();
   }
 
   Future<void> _initializeServices() async {
-    // Initialize Isar
     final dir = await getApplicationDocumentsDirectory();
     _isar = await Isar.open([TaskSchema], directory: dir.path);
     await loadTasks();
-
-    // Initialize LLM Service
     _model = OpenRouterService.initialize(config);
   }
 
-  /// Reinitialize services (e.g., after API key changes)
+  /// Reinitialize services (e.g., after API key or model changes)
   Future<void> reinitializeServices() async {
-    status = 'Reinitializing services...';
-    notifyListeners();
-
-    // Reinitialize model with new config
     _model = OpenRouterService.initialize(config);
-
-    // Update status based on model initialization
-    if (_model != null) {
-      status = 'Connected - Ready to process tasks';
-    } else {
-      status = 'API key required - Please configure in Settings';
-    }
+    status = _model != null
+        ? 'Connected - Ready to process tasks'
+        : 'API key required - Please configure in Settings';
     notifyListeners();
   }
 
   Future<void> loadTasks() async {
-    tasks = await _isar.tasks.where().findAll();
+    tasks = await _isar.tasks.where().sortByCreatedAtDesc().findAll();
     notifyListeners();
   }
 
-  /// Check if the required API keys are configured based on selected providers
-  /// Returns error message if configuration is missing, null if everything is OK
-  String? _checkConfiguration() {
-    if (config == null) {
-      return 'Configuration not initialized. Please restart the app.';
-    }
-
-    // Check OpenRouter API key (always needed for main model)
-    if (!config!.isOpenRouterConfigured) {
-      return '⚠️ OpenRouter API key not configured. Please add your API key in Settings.';
-    }
-
-    return null; // All good
-  }
-
   Future<void> processUserInput(String input) async {
-    // Check if required API keys are configured
-    final String? configError = _checkConfiguration();
-    if (configError != null) {
-      status = configError;
+    if (config == null || !config!.isOpenRouterConfigured || _model == null) {
+      status =
+          '⚠️ OpenRouter API key not configured. Please add your API key in Settings.';
       notifyListeners();
       return;
     }
-
-    if (_model == null) {
-      status =
-          'OpenRouter service not initialized. Please configure API key in Settings.';
+    if (controller.isPaused) {
+      status = 'Desktop control is paused. Resume it in Agent connection.';
       notifyListeners();
       return;
     }
@@ -132,196 +108,106 @@ class AppState extends ChangeNotifier {
     isExecuting = true;
     isPaused = false;
     shouldStop = false;
-    status = 'Starting ReAct agent reasoning...';
+    status = 'Starting...';
     _agentState.reset();
-    thoughtLog.clear();
-    executionLog.clear();
+    thoughtLog = [];
+    executionLog = [];
     notifyListeners();
 
+    // Step out of the way: hand focus back to the app the user was in, so
+    // the agent's keys and clicks go there and not into NextDesk.
     try {
-      // Create and save task
-      final task = Task()..prompt = input;
-      await _isar.writeTxn(() async {
-        await _isar.tasks.put(task);
-      });
-      currentTask = task;
-      await loadTasks();
+      await NativeBridge.hideSelf();
+      await Future.delayed(const Duration(milliseconds: 400));
+    } catch (_) {}
 
-      // Create chat session with ReAct system prompt
-      final chat = _model!.startChat(history: []);
+    final task = Task()..prompt = input;
+    await _isar.writeTxn(() => _isar.tasks.put(task));
+    currentTask = task;
+    await loadTasks();
 
-      // Get ReAct system prompt
-      final systemPrompt = OpenRouterService.getReActSystemPrompt(input);
+    var outcome = TaskStatus.failed;
+    try {
+      final chat = _model!.startChat(
+        systemPrompt: OpenRouterService.getReActSystemPrompt(),
+        tools: _automationService.toolDefinitions,
+      );
+      var response = await chat.sendMessage('Task: $input');
+      final maxIterations = config?.maxIterations ?? 20;
+      var nudges = 0;
 
-      // Send initial message
-      OpenRouterResponse response;
-      try {
-        response = await chat.sendMessage(systemPrompt);
-      } catch (e) {
-        status = 'Error sending initial message: $e';
-        print('Error sending initial message: $e');
-        notifyListeners();
-        isExecuting = false;
-        return;
-      }
-      _agentState.iterationCount = 1;
-
-      // ReAct loop
-      final int maxIterations = config?.maxIterations ?? 30;
-
-      while (_agentState.iterationCount <= maxIterations) {
-        // Check for stop signal
-        if (shouldStop) {
-          status = 'Execution stopped by user';
+      for (_agentState.iterationCount = 1;
+          _agentState.iterationCount <= maxIterations;
+          _agentState.iterationCount++) {
+        if (await _waitWhilePaused()) {
+          status = 'Stopped by user';
           break;
         }
 
-        // Check for pause signal
-        while (isPaused && !shouldStop) {
-          status = 'Execution paused';
+        final text = response.text ?? '';
+        _recordThought(text, response.functionCalls);
+
+        if (response.functionCalls.isEmpty) {
+          final upper = text.toUpperCase();
+          if (upper.contains('TASK COMPLETE')) {
+            outcome = TaskStatus.completed;
+            status = 'Task completed in ${_agentState.iterationCount} steps';
+            break;
+          }
+          if (upper.contains('TASK FAILED')) {
+            status = 'Agent gave up: ${_summary(text)}';
+            break;
+          }
+          if (++nudges > 2) {
+            status = 'Agent stopped responding with actions';
+            break;
+          }
+          response = await chat.sendMessage(
+              'Continue: call the next tool, or reply "TASK COMPLETE" if '
+              'the task is done.');
+          continue;
+        }
+        nudges = 0;
+
+        final results = <(OpenRouterFunctionCall, ToolResult)>[];
+        for (final call in response.functionCalls) {
+          if (shouldStop) break;
+          currentStep = '${call.name}(${jsonEncode(call.args)})';
           notifyListeners();
-          await Future.delayed(Duration(milliseconds: 500));
-        }
 
-        // Check again after pause
+          final result = await _automationService.execute(call.name, call.args);
+          _agentState.lastObservation = jsonEncode(result.data);
+          executionLog.add({
+            'function': call.name,
+            'args': call.args,
+            'response': result.data,
+            'timestamp': DateTime.now().toIso8601String(),
+            'thought': _agentState.currentThought,
+          });
+          results.add((call, result));
+        }
         if (shouldStop) {
-          status = 'Execution stopped by user';
+          status = 'Stopped by user';
           break;
         }
-
-        // Parse the response for ReAct components
-        String responseText = '';
-        try {
-          if (response.text != null && response.text!.isNotEmpty) {
-            responseText = response.text!;
-          } else if (response.functionCalls.isNotEmpty) {
-            responseText = 'ACTION: Function call detected';
-          } else {
-            print('Warning: Response has no text or function calls');
-            responseText = '';
-          }
-        } catch (e) {
-          print('Warning: Could not get response.text: $e');
-          if (response.functionCalls.isNotEmpty) {
-            responseText = 'ACTION: Function call detected';
-          } else {
-            responseText = '';
-          }
-        }
-
-        _parseReActResponse(responseText);
-
-        // Store the thought
-        if (_agentState.currentThought.isNotEmpty) {
-          thoughtLog.add(_agentState.currentThought);
-          if (currentTask != null) {
-            currentTask!.thoughts.add(_agentState.currentThought);
-          }
-        }
-
-        notifyListeners();
-
-        // Check if task is complete
-        if (_agentState.currentThought
-            .toUpperCase()
-            .contains('TASK COMPLETE')) {
-          break;
-        }
-
-        // Execute action if specified
-        final functionCalls = response.functionCalls;
-        if (functionCalls.isNotEmpty) {
-          List<Map<String, dynamic>> toolOutputs = [];
-
-          for (final functionCall in functionCalls) {
-            currentStep =
-                '${functionCall.name}(${jsonEncode(functionCall.args)})';
-            notifyListeners();
-
-            // Execute the function
-            // We need to construct a compatible FunctionCall object or change _executeFunction
-            // _executeFunction expects a FunctionCall, but currently it's google's type.
-            // I need to change _executeFunction signature too.
-            // But for now let's make a mock object or modify logic.
-
-            // Wait, I can just pass name and args to _executeFunction separately or creates a map.
-            // _executeFunction uses "FunctionCall call". This type is from google package.
-            // I need to update _executeFunction first.
-
-            final result =
-                await _executeFunction(functionCall.name, functionCall.args);
-
-            _agentState.lastObservation = jsonEncode(result);
-            print('Function result: $result');
-
-            // Log the execution with response
-            executionLog.add({
-              'function': functionCall.name,
-              'args': functionCall.args,
-              'response': result,
-              'timestamp': DateTime.now().toIso8601String(),
-              'thought': _agentState.currentThought,
-            });
-            // print(functionCall.toJson()); // toJson might need to be implemented in OpenRouterFunctionCall
-
-            toolOutputs.add({'name': functionCall.name, 'content': result});
-          }
-          // Send observation back to continue ReAct cycle
-          try {
-            response = await chat.sendFunctionResponses(toolOutputs);
-          } catch (e) {
-            print('Error sending function response: $e');
-            status = 'Error in ReAct loop: $e';
-            notifyListeners();
-            break;
-          }
-        } else {
-          // If no function call, ask for next step with observation
-          try {
-            response = await chat.sendMessage(
-              'OBSERVATION: No action taken. Please provide your next THOUGHT and ACTION.',
-            );
-          } catch (e) {
-            print('Error sending text message: $e');
-            status = 'Error in ReAct loop: $e';
-            notifyListeners();
-            break;
-          }
-        }
-
-        _agentState.iterationCount++;
-
-        // Small delay between iterations
-        await Future.delayed(Duration(milliseconds: 800));
+        response = await chat.sendToolResults(results);
       }
 
-      // Mark task as completed
-      if (currentTask != null) {
-        currentTask!.status = TaskStatus.completed;
-        currentTask!.thoughts = thoughtLog;
-        currentTask!.steps = executionLog.map((e) => jsonEncode(e)).toList();
-        await _isar.writeTxn(() async {
-          await _isar.tasks.put(currentTask!);
-        });
+      if (_agentState.iterationCount > maxIterations) {
+        status = 'Stopped after $maxIterations steps without finishing. '
+            'Raise the limit in Settings if the task needs more.';
       }
-
-      status =
-          'Task completed successfully in ${_agentState.iterationCount} iterations!';
     } catch (e) {
       status = 'Error: $e';
-      print('Error: $e');
-
-      // Mark task as failed
-      if (currentTask != null) {
-        currentTask!.status = TaskStatus.failed;
-        currentTask!.thoughts = thoughtLog;
-        currentTask!.steps = executionLog.map((e) => jsonEncode(e)).toList();
-        await _isar.writeTxn(() async {
-          await _isar.tasks.put(currentTask!);
-        });
-      }
+      debugPrint('Agent error: $e');
     } finally {
+      task
+        ..status = outcome
+        ..thoughts = List.of(thoughtLog)
+        ..steps = executionLog.map(jsonEncode).toList();
+      await _isar.writeTxn(() => _isar.tasks.put(task));
       isExecuting = false;
+      isPaused = false;
       currentStep = null;
       _agentState.isReasoning = false;
       await loadTasks();
@@ -329,108 +215,39 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _parseReActResponse(String response) {
-    // Parse THOUGHT from response text
-    // Gemini with function calling returns plain text, not JSON
-
-    // Try to extract THOUGHT: ... pattern
-    final thoughtMatch = RegExp(
-      r'THOUGHT:\s*(.+?)(?=\n|$)',
-      caseSensitive: false,
-      multiLine: true,
-    ).firstMatch(response);
-
-    if (thoughtMatch != null) {
-      _agentState.currentThought = thoughtMatch.group(1)?.trim() ?? '';
-    } else {
-      // If no THOUGHT: prefix, use the whole response (up to 200 chars)
-      _agentState.currentThought = response.isNotEmpty
-          ? response
-              .substring(0, response.length > 200 ? 200 : response.length)
-              .trim()
-          : 'Processing...';
+  /// Waits while the agent is paused. Returns true if it was stopped.
+  Future<bool> _waitWhilePaused() async {
+    while (isPaused && !shouldStop) {
+      await Future.delayed(const Duration(milliseconds: 300));
     }
-
-    _agentState.nextAction = ''; // Action is determined by function calls
-    _agentState.isReasoning = _agentState.currentThought.isNotEmpty;
+    return shouldStop;
   }
 
-  Future<Map<String, dynamic>> _executeFunction(
-      String name, Map<String, dynamic> args) async {
-    print("Calling function: ${name} with args: ${args}");
-    try {
-      switch (name) {
-        case 'captureScreenshot':
-          return await _automationService.captureScreenshot();
-
-        case 'detectElementPosition':
-          return await _automationService.detectElementPosition(
-            elementDescription: args['elementDescription'] as String,
-          );
-
-        case 'moveMouse':
-          return _automationService.moveMouse(
-              x: args['x'] as int, y: args['y'] as int);
-
-        case 'clickMouse':
-          return _automationService.clickMouse(
-            button: args['button'] as String? ?? 'left',
-            action: args['action'] as String? ?? 'click',
-          );
-
-        case 'typeText':
-          return _automationService.typeText(
-            text: args['text'] as String,
-          );
-
-        case 'pressKeys':
-          return _automationService.pressKeys(
-            keys: args['keys'] as List,
-          );
-
-        case 'wait':
-          return await _automationService.wait(
-            seconds: (args['seconds'] as num).toDouble(),
-          );
-
-        case 'getShortcuts':
-          return await _automationService.getShortcuts(
-            query: args['query'] as String,
-          );
-
-        case 'askUser':
-          return await _automationService.askUser(
-            question: args['question'] as String,
-          );
-
-        default:
-          return {
-            'success': false,
-            'message': 'Unknown function: ${name}',
-          };
-      }
-    } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error executing ${name}: $e',
-      };
+  void _recordThought(String text, List<OpenRouterFunctionCall> calls) {
+    final match = RegExp(r'THOUGHT:\s*(.+)', caseSensitive: false)
+        .firstMatch(text);
+    var thought = match?.group(1)?.trim() ?? _summary(text);
+    if (thought.isEmpty && calls.isNotEmpty) {
+      thought = 'Calling ${calls.map((c) => c.name).join(', ')}';
     }
+    _agentState.currentThought = thought;
+    _agentState.isReasoning = thought.isNotEmpty;
+    if (thought.isNotEmpty) thoughtLog.add(thought);
+    notifyListeners();
   }
 
-  /// Delete a task from the database
+  static String _summary(String text) {
+    final trimmed = text.trim();
+    return trimmed.length > 240 ? '${trimmed.substring(0, 240)}…' : trimmed;
+  }
+
   Future<void> deleteTask(int taskId) async {
-    await _isar.writeTxn(() async {
-      await _isar.tasks.delete(taskId);
-    });
+    await _isar.writeTxn(() => _isar.tasks.delete(taskId));
     await loadTasks();
   }
 
-  /// Re-run a task with the same prompt
-  Future<void> rerunTask(Task task) async {
-    await processUserInput(task.prompt);
-  }
+  Future<void> rerunTask(Task task) => processUserInput(task.prompt);
 
-  /// Pause the current execution
   void pauseExecution() {
     if (isExecuting && !isPaused) {
       isPaused = true;
@@ -439,7 +256,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Resume the paused execution
   void resumeExecution() {
     if (isExecuting && isPaused) {
       isPaused = false;
@@ -448,17 +264,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Stop the current execution
   void stopExecution() {
     if (isExecuting) {
       shouldStop = true;
       isPaused = false;
-      status = 'Stopping execution...';
+      status = 'Stopping...';
       notifyListeners();
     }
   }
 
-  // Getters
   ReActAgentState get agentState => _agentState;
   List<String> get thoughts => thoughtLog;
   OpenRouterService? get model => _model;

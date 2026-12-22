@@ -1,0 +1,3 @@
+tags:
+  live:
+    skip: "Calls OpenRouter. Run with: OPENROUTER_API_KEY=... flutter test test/live --run-skipped"

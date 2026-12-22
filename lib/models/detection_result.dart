@@ -1,32 +1,38 @@
-/// Result class for element detection
+/// Result of looking for a UI element on screen.
+///
+/// [x] and [y] are screen points (the mouse's coordinate space), not pixels of
+/// the screenshot.
 class DetectionResult {
+  /// `success`, `not_found` or `error`.
   final String status;
   final int? x;
   final int? y;
   final String? screenshotDescription;
-  final double? confidence;
-  final Map<String, int>? imageSize;
   final String? errorMessage;
 
-  DetectionResult({
+  /// The model that answered, or `accessibility` for the UI tree.
+  final String? model;
+
+  const DetectionResult({
     required this.status,
     this.x,
     this.y,
     this.screenshotDescription,
-    this.confidence,
-    this.imageSize,
     this.errorMessage,
+    this.model,
   });
 
-  Map<String, dynamic> toJson() {
-    return {
-      'status': status,
-      'x': x,
-      'y': y,
-      'screenshot_description': screenshotDescription,
-      'confidence': confidence,
-      'image_size': imageSize,
-      'error_message': errorMessage,
-    };
-  }
+  const DetectionResult.error(String message)
+      : this(status: 'error', errorMessage: message);
+
+  bool get isSuccess => status == 'success';
+
+  Map<String, dynamic> toJson() => {
+        'status': status,
+        'x': x,
+        'y': y,
+        'screenshot_description': screenshotDescription,
+        'error_message': errorMessage,
+        'model': model,
+      };
 }

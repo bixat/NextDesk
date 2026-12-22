@@ -7,6 +7,9 @@ import '../services/config_service.dart';
 import '../widgets/task_card.dart';
 import '../widgets/user_prompt_dialog.dart';
 import '../config/app_theme.dart';
+import '../services/desktop_controller.dart';
+import '../services/mcp_server.dart';
+import 'connection_screen.dart';
 import 'settings_screen.dart';
 
 class MainScreen extends StatefulWidget {
@@ -171,6 +174,33 @@ class _MainScreenState extends State<MainScreen> {
                     ],
                   ),
                 ),
+                // Agent connection (MCP server) button
+                Consumer2<McpServer, DesktopController>(
+                  builder: (context, server, controller, _) => IconButton(
+                    icon: Icon(controller.isPaused
+                        ? Icons.block_rounded
+                        : Icons.hub_rounded),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (context) => const ConnectionScreen()),
+                    ),
+                    tooltip: controller.isPaused
+                        ? 'Control paused'
+                        : server.isRunning
+                            ? 'Agent connection: on'
+                            : 'Agent connection',
+                    style: IconButton.styleFrom(
+                      backgroundColor: AppTheme.surfaceLight,
+                      foregroundColor: controller.isPaused
+                          ? AppTheme.errorRed
+                          : server.isRunning
+                              ? AppTheme.accentGreen
+                              : AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppTheme.spaceXs),
                 // Settings button
                 IconButton(
                   icon: const Icon(Icons.settings_rounded),
