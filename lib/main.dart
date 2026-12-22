@@ -8,6 +8,7 @@ import 'services/config_service.dart';
 import 'services/desktop_controller.dart';
 import 'services/mcp_server.dart';
 import 'services/native_bridge.dart';
+import 'widgets/approval_dialog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +19,11 @@ void main() async {
 
   final controller = DesktopController(config: configService);
   NativeBridge.listenForStopHotkey(controller.pause);
+  controller.onApprovalNeeded = (request) async {
+    final context = _navigatorKey.currentContext;
+    if (context == null) return ApprovalDecision.deny;
+    return showApprovalDialog(context, request);
+  };
   final mcpServer = McpServer(controller: controller);
   _keepMcpServerInSync(configService, mcpServer);
 
@@ -55,6 +61,8 @@ void _keepMcpServerInSync(ConfigService config, McpServer server) {
   sync();
 }
 
+final _navigatorKey = GlobalKey<NavigatorState>();
+
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
@@ -62,6 +70,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'NextDesk',
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
       home: const MainScreen(),

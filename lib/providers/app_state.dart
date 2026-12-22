@@ -8,6 +8,7 @@ import '../models/task.dart';
 import '../services/automation_service.dart';
 import '../services/config_service.dart';
 import '../services/desktop_controller.dart';
+import '../services/native_bridge.dart';
 import '../services/openrouter_service.dart';
 
 /// Runs NextDesk's own agent and keeps the task history.
@@ -112,6 +113,13 @@ class AppState extends ChangeNotifier {
     thoughtLog = [];
     executionLog = [];
     notifyListeners();
+
+    // Step out of the way: hand focus back to the app the user was in, so
+    // the agent's keys and clicks go there and not into NextDesk.
+    try {
+      await NativeBridge.hideSelf();
+      await Future.delayed(const Duration(milliseconds: 400));
+    } catch (_) {}
 
     final task = Task()..prompt = input;
     await _isar.writeTxn(() => _isar.tasks.put(task));

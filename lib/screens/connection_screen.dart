@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../config/app_theme.dart';
+import '../services/app_rules.dart';
 import '../services/config_service.dart';
 import '../services/desktop_controller.dart';
 import '../services/mcp_server.dart';
@@ -23,6 +24,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   Timer? _permissionTimer;
   bool _showToken = false;
   late final TextEditingController _port;
+  final TextEditingController _newApp = TextEditingController();
 
   @override
   void initState() {
@@ -39,6 +41,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   void dispose() {
     _permissionTimer?.cancel();
     _port.dispose();
+    _newApp.dispose();
     super.dispose();
   }
 
@@ -75,6 +78,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           _serverCard(config, server),
           const SizedBox(height: AppTheme.spaceMd),
           _permissionsCard(),
+          const SizedBox(height: AppTheme.spaceMd),
+          _appRulesCard(config),
           const SizedBox(height: AppTheme.spaceMd),
           _setupCard(config, server),
         ];
@@ -285,6 +290,103 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               style: TextStyle(color: AppTheme.textTertiary, fontSize: 12),
             ),
           ),
+      ]),
+    );
+  }
+
+  Widget _policyMenu(AppPolicy value, ValueChanged<AppPolicy> onChanged) {
+    Color color(AppPolicy p) => switch (p) {
+          AppPolicy.allow => AppTheme.accentGreen,
+          AppPolicy.ask => AppTheme.warningOrange,
+          AppPolicy.block => AppTheme.errorRed,
+        };
+    return DropdownButton<AppPolicy>(
+      value: value,
+      isDense: true,
+      underline: const SizedBox.shrink(),
+      dropdownColor: AppTheme.surfaceMedium,
+      items: [
+        for (final p in AppPolicy.values)
+          DropdownMenuItem(
+            value: p,
+            child: Text(p.label, style: TextStyle(color: color(p))),
+          ),
+      ],
+      onChanged: (p) {
+        if (p != null) onChanged(p);
+      },
+    );
+  }
+
+  Widget _appRulesCard(ConfigService config) {
+    final rules = config.appRules;
+    final names = rules.rules.keys.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+
+    void addApp() {
+      final name = _newApp.text.trim();
+      if (name.isEmpty) return;
+      config.setAppRules(rules.withRule(name, AppPolicy.ask));
+      _newApp.clear();
+    }
+
+    return _card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _title(
+          'App permissions',
+          subtitle: 'What agents may do in each app: clicks, typing and keys. '
+              'Screenshots and reading are not affected. Apps that can send, '
+              'pay or run commands start as "Ask first".',
+        ),
+        const SizedBox(height: AppTheme.spaceSm),
+        Row(children: [
+          const Expanded(
+            child: Text('All other apps',
+                style: TextStyle(
+                    color: AppTheme.textPrimary, fontWeight: FontWeight.w600)),
+          ),
+          _policyMenu(rules.defaultPolicy,
+              (p) => config.setAppRules(rules.withDefault(p))),
+        ]),
+        const Divider(color: AppTheme.borderSubtle),
+        for (final name in names)
+          Row(children: [
+            Expanded(
+              child: Text(name,
+                  style: const TextStyle(color: AppTheme.textSecondary)),
+            ),
+            _policyMenu(rules.rules[name]!,
+                (p) => config.setAppRules(rules.withRule(name, p))),
+            IconButton(
+              tooltip: 'Remove rule',
+              visualDensity: VisualDensity.compact,
+              iconSize: 18,
+              onPressed: () => config.setAppRules(rules.withRule(name, null)),
+              icon: const Icon(Icons.close_rounded,
+                  color: AppTheme.textTertiary),
+            ),
+          ]),
+        const SizedBox(height: AppTheme.spaceSm),
+        Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _newApp,
+              onSubmitted: (_) => addApp(),
+              style: const TextStyle(color: AppTheme.textPrimary),
+              decoration: const InputDecoration(
+                isDense: true,
+                hintText: 'App name or bundle id, e.g. Safari',
+              ),
+            ),
+          ),
+          const SizedBox(width: AppTheme.spaceSm),
+          TextButton(onPressed: addApp, child: const Text('Add')),
+          TextButton(
+            onPressed: () => config.setAppRules(
+                AppRules.defaults.withDefault(rules.defaultPolicy)),
+            child: const Text('Reset'),
+          ),
+        ]),
       ]),
     );
   }

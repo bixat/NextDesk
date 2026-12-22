@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'app_rules.dart';
 import 'grounding.dart';
 
 /// Service for managing application configuration
@@ -18,6 +19,7 @@ class ConfigService extends ChangeNotifier {
   static const String _keyMcpEnabled = 'mcp_enabled';
   static const String _keyMcpPort = 'mcp_port';
   static const String _keyMcpToken = 'mcp_token';
+  static const String _keyAppRules = 'app_rules';
 
   static const String defaultAgentModel = 'google/gemini-3-flash-preview';
   static const int defaultMcpPort = 7457;
@@ -40,6 +42,7 @@ class ConfigService extends ChangeNotifier {
   bool _mcpEnabled = false;
   int _mcpPort = defaultMcpPort;
   String _mcpToken = '';
+  AppRules _appRules = AppRules.defaults;
 
   ConfigService() {
     _loadEnvVariables();
@@ -79,6 +82,7 @@ class ConfigService extends ChangeNotifier {
     _mcpEnabled = _prefs!.getBool(_keyMcpEnabled) ?? false;
     _mcpPort = _prefs!.getInt(_keyMcpPort) ?? defaultMcpPort;
     _mcpToken = _prefs!.getString(_keyMcpToken) ?? '';
+    _appRules = AppRules.fromJson(_prefs!.getString(_keyAppRules));
     if (_mcpToken.isEmpty) await regenerateMcpToken();
   }
 
@@ -100,6 +104,13 @@ class ConfigService extends ChangeNotifier {
   bool get mcpEnabled => _mcpEnabled;
   int get mcpPort => _mcpPort;
   String get mcpToken => _mcpToken;
+  AppRules get appRules => _appRules;
+
+  Future<void> setAppRules(AppRules rules) async {
+    _appRules = rules;
+    await _prefs?.setString(_keyAppRules, rules.toJson());
+    notifyListeners();
+  }
 
   /// The grounding model, with its coordinate format. A custom model id uses
   /// the format chosen in Settings.
@@ -198,6 +209,7 @@ class ConfigService extends ChangeNotifier {
     _groundingFormat = GroundingModel.defaultModel.format;
     _mcpEnabled = false;
     _mcpPort = defaultMcpPort;
+    _appRules = AppRules.defaults;
 
     // Keep the MCP token so connected agents are not cut off by a reset.
     final token = _mcpToken;

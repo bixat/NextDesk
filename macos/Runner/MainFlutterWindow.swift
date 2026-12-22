@@ -102,6 +102,54 @@ final class NativeBridge {
         NSWorkspace.shared.open(url)
       }
       result(nil)
+    case "keyboardTargets":
+      // Where keystrokes may go. The frontmost app and the app with keyboard
+      // focus can disagree for a moment (e.g. right after an app launches),
+      // so report both and let the caller apply the stricter rule.
+      var apps: [NSRunningApplication] = []
+      if let front = NSWorkspace.shared.frontmostApplication { apps.append(front) }
+      if AXIsProcessTrusted() {
+        var focused: CFTypeRef?
+        var pid: pid_t = 0
+        if AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),
+                                         kAXFocusedApplicationAttribute as CFString,
+                                         &focused) == .success,
+           let focusedApp = focused,
+           CFGetTypeID(focusedApp) == AXUIElementGetTypeID(),
+           AXUIElementGetPid(focusedApp as! AXUIElement, &pid) == .success,
+           let app = NSRunningApplication(processIdentifier: pid),
+           !apps.contains(where: { $0.processIdentifier == pid }) {
+          apps.append(app)
+        }
+      }
+      result(apps.map { appInfo($0) })
+    case "appAtPoint":
+      // The app that owns the window under a screen point: where a click lands.
+      let args = call.arguments as? [String: Any]
+      let x = (args?["x"] as? NSNumber)?.floatValue ?? 0
+      let y = (args?["y"] as? NSNumber)?.floatValue ?? 0
+      var element: AXUIElement?
+      var pid: pid_t = 0
+      if AXIsProcessTrusted(),
+         AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &element) == .success,
+         let element = element,
+         AXUIElementGetPid(element, &pid) == .success {
+        result(appInfo(NSRunningApplication(processIdentifier: pid)))
+      } else {
+        result(appInfo(NSWorkspace.shared.frontmostApplication))
+      }
+    case "activateApp":
+      let pid = (call.arguments as? [String: Any])?["pid"] as? Int ?? 0
+      let app = NSRunningApplication(processIdentifier: pid_t(pid))
+      result(app?.activate(options: [.activateAllWindows]) ?? false)
+    case "hideSelf":
+      NSApp.hide(nil)
+      result(true)
+    case "activateSelf":
+      NSApp.unhide(nil)
+      NSApp.activate(ignoringOtherApps: true)
+      NSApp.windows.first?.makeKeyAndOrderFront(nil)
+      result(true)
     case "getUiTree":
       let args = call.arguments as? [String: Any]
       let maxElements = args?["maxElements"] as? Int ?? 300
@@ -119,6 +167,15 @@ final class NativeBridge {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func appInfo(_ app: NSRunningApplication?) -> [String: Any] {
+    guard let app = app else { return ["name": "", "bundleId": "", "pid": 0] }
+    return [
+      "name": app.localizedName ?? "",
+      "bundleId": app.bundleIdentifier ?? "",
+      "pid": Int(app.processIdentifier),
+    ]
   }
 
   private func screenInfo() -> [String: Any] {

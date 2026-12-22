@@ -92,6 +92,23 @@ class UiTree {
       };
 }
 
+/// A running application.
+class AppInfo {
+  final String name;
+  final String bundleId;
+  final int pid;
+
+  const AppInfo({required this.name, required this.bundleId, required this.pid});
+
+  factory AppInfo.fromMap(Map<Object?, Object?>? map) => AppInfo(
+        name: map?['name'] as String? ?? '',
+        bundleId: map?['bundleId'] as String? ?? '',
+        pid: map?['pid'] as int? ?? 0,
+      );
+
+  bool get isKnown => pid != 0;
+}
+
 /// Calls into the macOS code in `macos/Runner/MainFlutterWindow.swift`.
 class NativeBridge {
   static const _channel = MethodChannel('nextdesk/native');
@@ -120,6 +137,30 @@ class NativeBridge {
       screenRecording: map?['screenRecording'] as bool? ?? false,
     );
   }
+
+  /// Apps that keystrokes may reach now: the frontmost app and the app with
+  /// keyboard focus, which usually are the same.
+  static Future<List<AppInfo>> keyboardTargets() async {
+    final list =
+        await _channel.invokeListMethod<Object?>('keyboardTargets') ?? const [];
+    return [
+      for (final item in list) AppInfo.fromMap(item as Map<Object?, Object?>?)
+    ];
+  }
+
+  /// Hides NextDesk so the previous app gets focus back.
+  static Future<void> hideSelf() => _channel.invokeMethod('hideSelf');
+
+  /// The app whose window is under the screen point [x],[y].
+  static Future<AppInfo> appAtPoint(int x, int y) async => AppInfo.fromMap(
+      await _channel
+          .invokeMapMethod<Object?, Object?>('appAtPoint', {'x': x, 'y': y}));
+
+  static Future<void> activateApp(int pid) =>
+      _channel.invokeMethod('activateApp', {'pid': pid});
+
+  /// Brings NextDesk to the front, e.g. to ask the user something.
+  static Future<void> activateSelf() => _channel.invokeMethod('activateSelf');
 
   static Future<void> requestAccessibility() =>
       _channel.invokeMethod('requestAccessibility');

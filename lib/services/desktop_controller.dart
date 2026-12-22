@@ -4,6 +4,7 @@ import 'package:bixat_key_mouse/bixat_key_mouse.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/detection_result.dart';
+import 'app_rules.dart';
 import 'config_service.dart';
 import 'element_matcher.dart';
 import 'key_names.dart';
@@ -65,6 +66,31 @@ class ActivityEntry {
   }) : time = DateTime.now();
 }
 
+/// An action waiting for the user's approval.
+class ApprovalRequest {
+  final AppInfo app;
+  final String tool;
+
+  /// What will happen, e.g. `Type "Hello"`.
+  final String action;
+  final String source;
+
+  const ApprovalRequest({
+    required this.app,
+    required this.tool,
+    required this.action,
+    required this.source,
+  });
+}
+
+enum ApprovalDecision { once, forTenMinutes, deny }
+
+/// Thrown inside a tool when the app rules or the user refuse the action.
+class ActionRefused implements Exception {
+  final String message;
+  const ActionRefused(this.message);
+}
+
 /// Controls the keyboard, mouse and screen. Every action goes through
 /// [callTool], which records it in [activity] and refuses to act while
 /// [isPaused] is set (the stop button).
@@ -77,6 +103,17 @@ class DesktopController extends ChangeNotifier {
   bool _paused = false;
   bool get isPaused => _paused;
 
+  /// Shows an approval dialog; set by the UI. Without it, "ask" means refuse.
+  Future<ApprovalDecision> Function(ApprovalRequest request)? onApprovalNeeded;
+
+  /// Apps approved for a while: app key -> expiry.
+  final Map<String, DateTime> _grants = {};
+  Future<void> _approvalQueue = Future.value();
+  String _currentSource = 'agent';
+
+  static const _selfBundleId = 'com.bixat.nextdesk';
+  static const _grantDuration = Duration(minutes: 10);
+
   /// Latest screenshot, for the app's preview.
   ScreenFrame? get lastFrame => _capture.lastFrame;
 
@@ -87,6 +124,7 @@ class DesktopController extends ChangeNotifier {
   /// The stop button: refuse every action until [resume] is called.
   void pause() {
     _paused = true;
+    _grants.clear();
     // Let go of anything a tool left held down.
     for (final button in [MouseButton.left, MouseButton.right]) {
       try {
@@ -125,8 +163,11 @@ class DesktopController extends ChangeNotifier {
           'Desktop control is paused by the user in NextDesk. Do not retry; '
           'tell the user and wait for them to resume it.');
     } else {
+      _currentSource = source;
       try {
         result = await t.run(args);
+      } on ActionRefused catch (e) {
+        result = ToolResult.error(e.message);
       } on BixatKeyMouseException catch (e) {
         result = ToolResult.error(
             '${e.message}. If this is a permission problem, grant NextDesk '
@@ -150,6 +191,115 @@ class DesktopController extends ChangeNotifier {
     if (activity.length > _maxActivity) activity.removeAt(0);
     notifyListeners();
     return result;
+  }
+
+  // ------------------------------------------------------------ app rules
+
+  /// Checks the app rules for an action about to happen in the app under
+  /// [x],[y] (clicks) or the frontmost app (keys). Asks the user when the
+  /// rule says so. Throws [ActionRefused] when the action may not happen.
+  Future<void> _checkApp(String tool, String action, {int? x, int? y}) async {
+    // Every way this can go wrong refuses the action: a check that fails
+    // open would let input reach apps the user wanted protected.
+    List<AppInfo> targets;
+    try {
+      targets = x != null && y != null
+          ? [await NativeBridge.appAtPoint(x, y)]
+          : await NativeBridge.keyboardTargets();
+    } catch (e) {
+      throw ActionRefused('Could not tell which app would receive this '
+          'action ($e), so it was not performed.');
+    }
+    targets = targets.where((a) => a.isKnown).toList();
+    debugPrint('[rules] $tool targets: '
+        '${targets.map((a) => '${a.name} (${a.bundleId})').join(', ')}');
+    if (targets.isEmpty) {
+      throw const ActionRefused('Could not tell which app would receive this '
+          'action, so it was not performed.');
+    }
+    if (targets.any((a) => a.bundleId == _selfBundleId)) {
+      // Agents must not drive NextDesk itself (its approve and resume
+      // buttons), and keys sent while NextDesk is in front land there.
+      throw const ActionRefused(
+          'NextDesk is in front, and agents may not control NextDesk itself. '
+          'Switch to the target app first, e.g. open it with Spotlight from '
+          'a click on the desktop, or ask the user to switch.');
+    }
+
+    final rules = config?.appRules ?? AppRules.defaults;
+    AppInfo app = targets.first;
+    var policy = AppPolicy.allow;
+    for (final target in targets) {
+      final p = rules.policyFor(name: target.name, bundleId: target.bundleId);
+      if (AppRules.strictest([policy, p]) != policy) {
+        policy = p;
+        app = target;
+      }
+    }
+    debugPrint('[rules] $tool -> ${app.name}: ${policy.name}');
+    switch (policy) {
+      case AppPolicy.allow:
+        return;
+      case AppPolicy.block:
+        throw ActionRefused(
+            'The user does not allow agents to act in ${app.name}. Do not '
+            'retry; tell the user.');
+      case AppPolicy.ask:
+        break;
+    }
+
+    // Serialise dialogs so parallel calls do not stack them.
+    final previous = _approvalQueue;
+    final done = Completer<void>();
+    _approvalQueue = done.future;
+    await previous;
+    try {
+      final key = app.bundleId.isNotEmpty ? app.bundleId : app.name;
+      final grant = _grants[key];
+      if (grant != null && grant.isAfter(DateTime.now())) return;
+
+      final ask = onApprovalNeeded;
+      if (ask == null) {
+        throw ActionRefused('${app.name} needs the user\'s approval, and '
+            'NextDesk cannot ask right now.');
+      }
+      await NativeBridge.activateSelf();
+      final decision = await ask(ApprovalRequest(
+        app: app,
+        tool: tool,
+        action: action,
+        source: _currentSource,
+      )).timeout(const Duration(seconds: 90),
+          onTimeout: () => ApprovalDecision.deny);
+
+      if (decision == ApprovalDecision.deny) {
+        throw ActionRefused('The user declined: $action in ${app.name}. '
+            'Do not retry this action; ask the user what to do instead.');
+      }
+      if (_paused) throw const ActionRefused('Desktop control is paused');
+      if (decision == ApprovalDecision.forTenMinutes) {
+        _grants[key] = DateTime.now().add(_grantDuration);
+      }
+      // Give focus back to the app the action is meant for, and make sure
+      // the input will really land there before acting.
+      await NativeBridge.activateApp(app.pid);
+      await Future.delayed(const Duration(milliseconds: 350));
+      final now = x != null && y != null
+          ? [await NativeBridge.appAtPoint(x, y)]
+          : await NativeBridge.keyboardTargets();
+      if (now.isEmpty || now.any((a) => a.pid != app.pid)) {
+        throw ActionRefused('After approval, ${app.name} could not be brought '
+            'back to the front (now: ${now.map((a) => a.name).join(', ')}), '
+            'so the action was not performed. Try again.');
+      }
+    } finally {
+      done.complete();
+    }
+  }
+
+  static String _quote(String text) {
+    final oneLine = text.replaceAll('\n', '⏎');
+    return oneLine.length > 160 ? '"${oneLine.substring(0, 157)}..."' : '"$oneLine"';
   }
 
   // ---------------------------------------------------------------- actions
@@ -269,6 +419,11 @@ class DesktopController extends ChangeNotifier {
     };
     final clicks = ((args['clicks'] as num?)?.toInt() ?? 1).clamp(1, 3);
 
+    final what = '${clicks == 2 ? 'Double-click' : clicks > 2 ? 'Triple-click' : button == MouseButton.right ? 'Right-click' : 'Click'}'
+        '${element != null && element.isNotEmpty ? ' on ${_quote(element)}' : ''}'
+        '${x != null ? ' at ($x, $y)' : ''}';
+    await _checkApp('click', what, x: x, y: y);
+
     if (x != null && y != null) {
       BixatKeyMouse.moveMouse(x: x, y: y);
       // Give the target app a moment to register the hover.
@@ -301,6 +456,8 @@ class DesktopController extends ChangeNotifier {
     final fromY = _requireNum(args, 'from_y').round();
     final toX = _requireNum(args, 'to_x').round();
     final toY = _requireNum(args, 'to_y').round();
+    await _checkApp('drag', 'Drag from ($fromX, $fromY) to ($toX, $toY)',
+        x: fromX, y: fromY);
     BixatKeyMouse.moveMouse(x: fromX, y: fromY);
     await Future.delayed(const Duration(milliseconds: 60));
     BixatKeyMouse.pressMouseButton(
@@ -329,6 +486,7 @@ class DesktopController extends ChangeNotifier {
     final amount = ((args['amount'] as num?)?.toInt() ?? 3).clamp(1, 50);
     final x = (args['x'] as num?)?.round();
     final y = (args['y'] as num?)?.round();
+    await _checkApp('scroll', 'Scroll $direction', x: x, y: y);
     if (x != null && y != null) BixatKeyMouse.moveMouse(x: x, y: y);
     final (axis, sign) = switch (direction) {
       'up' => (ScrollAxis.vertical, -1),
@@ -343,6 +501,7 @@ class DesktopController extends ChangeNotifier {
 
   Future<ToolResult> _typeText(Map<String, dynamic> args) async {
     final text = _requireString(args, 'text');
+    await _checkApp('type_text', 'Type ${_quote(text)}');
     BixatKeyMouse.enterText(text: text);
     return ToolResult(
         {'success': true, 'message': 'Typed ${text.length} characters'});
@@ -352,6 +511,7 @@ class DesktopController extends ChangeNotifier {
     final raw = args['keys'];
     final names = raw is List ? raw : [raw];
     final keys = parseKeys(names);
+    await _checkApp('press_keys', 'Press ${keys.map((k) => k.name).join(' + ')}');
     BixatKeyMouse.simulateKeyCombination(keys: keys);
     return ToolResult({
       'success': true,
