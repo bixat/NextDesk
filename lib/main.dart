@@ -1,28 +1,58 @@
+import 'package:bixat_key_mouse/bixat_key_mouse.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:bixat_key_mouse/bixat_key_mouse.dart';
 import 'config/app_theme.dart';
 import 'providers/app_state.dart';
-import 'services/config_service.dart';
 import 'screens/main_screen.dart';
+import 'services/config_service.dart';
+import 'services/desktop_controller.dart';
+import 'services/mcp_server.dart';
+import 'services/native_bridge.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await RustLib.init();
+  await BixatKeyMouse.initialize();
 
-  // Initialize ConfigService
   final configService = ConfigService();
   await configService.initialize();
+
+  final controller = DesktopController(config: configService);
+  NativeBridge.listenForStopHotkey(controller.pause);
+  final mcpServer = McpServer(controller: controller);
+  _keepMcpServerInSync(configService, mcpServer);
 
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: configService),
-        ChangeNotifierProvider(create: (_) => AppState(config: configService)),
+        ChangeNotifierProvider.value(value: controller),
+        ChangeNotifierProvider.value(value: mcpServer),
+        ChangeNotifierProvider(
+          create: (_) =>
+              AppState(config: configService, controller: controller),
+        ),
       ],
       child: const MyApp(),
     ),
   );
+}
+
+/// Starts, stops or restarts the MCP server whenever its settings change.
+void _keepMcpServerInSync(ConfigService config, McpServer server) {
+  (bool, int, String)? applied;
+  Future<void> sync() async {
+    final wanted = (config.mcpEnabled, config.mcpPort, config.mcpToken);
+    if (wanted == applied) return;
+    applied = wanted;
+    if (config.mcpEnabled) {
+      await server.start(port: config.mcpPort, token: config.mcpToken);
+    } else {
+      await server.stop();
+    }
+  }
+
+  config.addListener(sync);
+  sync();
 }
 
 class MyApp extends StatelessWidget {

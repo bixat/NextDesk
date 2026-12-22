@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'grounding.dart';
 
 /// Service for managing application configuration
 /// Supports environment variables as defaults and user-provided custom values
@@ -10,6 +12,15 @@ class ConfigService extends ChangeNotifier {
   static const String _keyMaxIterations = 'max_iterations';
   static const String _keyScreenshotQuality = 'screenshot_quality';
   static const String _keyDefaultWaitSeconds = 'default_wait_seconds';
+  static const String _keyAgentModel = 'agent_model';
+  static const String _keyGroundingModel = 'grounding_model';
+  static const String _keyGroundingFormat = 'grounding_format';
+  static const String _keyMcpEnabled = 'mcp_enabled';
+  static const String _keyMcpPort = 'mcp_port';
+  static const String _keyMcpToken = 'mcp_token';
+
+  static const String defaultAgentModel = 'google/gemini-3-flash-preview';
+  static const int defaultMcpPort = 7457;
 
   SharedPreferences? _prefs;
   bool _isInitialized = false;
@@ -23,6 +34,12 @@ class ConfigService extends ChangeNotifier {
   int _maxIterations = 20;
   double _screenshotQuality = 0.8;
   int _defaultWaitSeconds = 2;
+  String _agentModel = defaultAgentModel;
+  String _groundingModel = GroundingModel.defaultModel.id;
+  CoordinateFormat _groundingFormat = GroundingModel.defaultModel.format;
+  bool _mcpEnabled = false;
+  int _mcpPort = defaultMcpPort;
+  String _mcpToken = '';
 
   ConfigService() {
     _loadEnvVariables();
@@ -52,6 +69,17 @@ class ConfigService extends ChangeNotifier {
     _maxIterations = _prefs!.getInt(_keyMaxIterations) ?? 20;
     _screenshotQuality = _prefs!.getDouble(_keyScreenshotQuality) ?? 0.8;
     _defaultWaitSeconds = _prefs!.getInt(_keyDefaultWaitSeconds) ?? 2;
+    _agentModel = _prefs!.getString(_keyAgentModel) ?? defaultAgentModel;
+    _groundingModel =
+        _prefs!.getString(_keyGroundingModel) ?? GroundingModel.defaultModel.id;
+    _groundingFormat = CoordinateFormat.values.firstWhere(
+      (f) => f.name == _prefs!.getString(_keyGroundingFormat),
+      orElse: () => GroundingModel.defaultModel.format,
+    );
+    _mcpEnabled = _prefs!.getBool(_keyMcpEnabled) ?? false;
+    _mcpPort = _prefs!.getInt(_keyMcpPort) ?? defaultMcpPort;
+    _mcpToken = _prefs!.getString(_keyMcpToken) ?? '';
+    if (_mcpToken.isEmpty) await regenerateMcpToken();
   }
 
   // Getters
@@ -67,6 +95,16 @@ class ConfigService extends ChangeNotifier {
   int get maxIterations => _maxIterations;
   double get screenshotQuality => _screenshotQuality;
   int get defaultWaitSeconds => _defaultWaitSeconds;
+  String get agentModel => _agentModel;
+  String get groundingModelId => _groundingModel;
+  bool get mcpEnabled => _mcpEnabled;
+  int get mcpPort => _mcpPort;
+  String get mcpToken => _mcpToken;
+
+  /// The grounding model, with its coordinate format. A custom model id uses
+  /// the format chosen in Settings.
+  GroundingModel get groundingModel =>
+      GroundingModel.resolve(_groundingModel, _groundingFormat);
 
   /// Get the active OpenRouter API key (env or custom)
   String get openRouterApiKey {
@@ -111,6 +149,43 @@ class ConfigService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAgentModel(String value) async {
+    _agentModel = value.trim().isEmpty ? defaultAgentModel : value.trim();
+    await _prefs?.setString(_keyAgentModel, _agentModel);
+    notifyListeners();
+  }
+
+  Future<void> setGroundingModel(String id, CoordinateFormat format) async {
+    _groundingModel =
+        id.trim().isEmpty ? GroundingModel.defaultModel.id : id.trim();
+    _groundingFormat = format;
+    await _prefs?.setString(_keyGroundingModel, _groundingModel);
+    await _prefs?.setString(_keyGroundingFormat, format.name);
+    notifyListeners();
+  }
+
+  Future<void> setMcpEnabled(bool value) async {
+    _mcpEnabled = value;
+    await _prefs?.setBool(_keyMcpEnabled, value);
+    notifyListeners();
+  }
+
+  Future<void> setMcpPort(int value) async {
+    _mcpPort = value;
+    await _prefs?.setInt(_keyMcpPort, value);
+    notifyListeners();
+  }
+
+  /// Creates a new token; agents using the old one lose access.
+  Future<void> regenerateMcpToken() async {
+    final random = Random.secure();
+    _mcpToken = List.generate(32, (_) => random.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    await _prefs?.setString(_keyMcpToken, _mcpToken);
+    notifyListeners();
+  }
+
   /// Reset all settings to defaults
   Future<void> resetToDefaults() async {
     _useEnvOpenRouter = true;
@@ -118,8 +193,17 @@ class ConfigService extends ChangeNotifier {
     _maxIterations = 20;
     _screenshotQuality = 0.8;
     _defaultWaitSeconds = 2;
+    _agentModel = defaultAgentModel;
+    _groundingModel = GroundingModel.defaultModel.id;
+    _groundingFormat = GroundingModel.defaultModel.format;
+    _mcpEnabled = false;
+    _mcpPort = defaultMcpPort;
 
+    // Keep the MCP token so connected agents are not cut off by a reset.
+    final token = _mcpToken;
     await _prefs?.clear();
+    _mcpToken = token;
+    await _prefs?.setString(_keyMcpToken, token);
     notifyListeners();
   }
 }

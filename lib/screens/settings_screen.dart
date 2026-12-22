@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../config/app_theme.dart';
 import '../services/config_service.dart';
 import '../providers/app_state.dart';
+import '../widgets/model_settings_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -122,6 +123,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       () => _obscureOpenRouterKey = !_obscureOpenRouterKey),
                   helpUrl: 'https://openrouter.ai/keys',
                 ),
+
+                const SizedBox(height: AppTheme.spaceLg),
+
+                _buildSectionHeader(
+                  icon: Icons.psychology_rounded,
+                  title: 'Models',
+                  subtitle: 'Which OpenRouter models plan and see',
+                ),
+                const SizedBox(height: AppTheme.spaceMd),
+                const ModelSettingsCard(),
 
                 const SizedBox(height: AppTheme.spaceLg),
 
