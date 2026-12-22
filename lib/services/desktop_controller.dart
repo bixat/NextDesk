@@ -272,6 +272,10 @@ class DesktopController extends ChangeNotifier {
       )).timeout(const Duration(seconds: 90),
           onTimeout: () => ApprovalDecision.deny);
 
+      debugPrint('[rules] ${app.name}: user chose ${decision.name}');
+      // Whatever the answer, hand focus back to the app the user was in;
+      // NextDesk only came forward to ask.
+      await NativeBridge.activateApp(app.pid);
       if (decision == ApprovalDecision.deny) {
         throw ActionRefused('The user declined: $action in ${app.name}. '
             'Do not retry this action; ask the user what to do instead.');
@@ -280,9 +284,7 @@ class DesktopController extends ChangeNotifier {
       if (decision == ApprovalDecision.forTenMinutes) {
         _grants[key] = DateTime.now().add(_grantDuration);
       }
-      // Give focus back to the app the action is meant for, and make sure
-      // the input will really land there before acting.
-      await NativeBridge.activateApp(app.pid);
+      // Make sure the input will really land in the approved app.
       await Future.delayed(const Duration(milliseconds: 350));
       final now = x != null && y != null
           ? [await NativeBridge.appAtPoint(x, y)]
