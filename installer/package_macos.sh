@@ -42,9 +42,18 @@ if $SIGN; then
   security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
   security import "$CERT" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
   security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-  # Keep the existing keychains searchable; the split into words is intended.
-  # shellcheck disable=SC2046
-  security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+  # Search the signing keychain first, keep the existing ones, and put the list
+  # back and delete the keychain on exit, so a local run leaves nothing behind.
+  ORIGINAL_KEYCHAINS=()
+  while IFS= read -r kc; do
+    ORIGINAL_KEYCHAINS+=("$kc")
+  done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/')
+  cleanup_keychain() {
+    security list-keychains -d user -s "${ORIGINAL_KEYCHAINS[@]}" || true
+    security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+  }
+  trap cleanup_keychain EXIT
+  security list-keychains -d user -s "$KEYCHAIN" "${ORIGINAL_KEYCHAINS[@]}"
   rm -f "$CERT"
   IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
     | grep 'Developer ID Application' | head -1 | awk -F'"' '{print $2}')"
