@@ -70,10 +70,10 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev libxdo-dev
 
       - run: flutter doctor -v
-      # Checkout NextDesk code, recreate missing files, and get packages.
+      # Checkout NextDesk code and get packages. The platform folders are in
+      # the repo; `flutter create .` would add a sample test that fails.
       - name: Checkout NextDesk code
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-      - run: flutter create .
       - run: flutter pub get
       - run: flutter test
       # Build the application. No API keys are built in: users add their own
