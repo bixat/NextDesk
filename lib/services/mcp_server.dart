@@ -15,7 +15,13 @@ Prefer keyboard shortcuts (press_keys) when you know them. To click something,
 use get_ui_tree for standard apps or find_element for anything else, then click
 with the returned x,y; or call click with "element" to do both. Take a
 screenshot after important actions to check the result. If a tool says control
-is paused, stop and tell the user.''';
+is paused, stop and tell the user.
+
+The user may be using the computer at the same time. Prefer background mode:
+pass "app" (the app's name) to get_ui_tree, find_element, click, type_text and
+press_keys to work in that app without moving the user's pointer or bringing
+the app forward. Use it for standard controls; for custom-drawn apps leave out
+"app", and NextDesk waits until the user pauses before taking the mouse.''';
 
 /// Answers MCP JSON-RPC messages. Kept apart from the HTTP server so it can be
 /// tested without sockets.

@@ -8,6 +8,7 @@ import 'app_rules.dart';
 import 'config_service.dart';
 import 'element_matcher.dart';
 import 'key_names.dart';
+import 'mac_key_codes.dart';
 import 'native_bridge.dart';
 import 'screen_capture_service.dart';
 import 'vision_service.dart';
@@ -198,14 +199,22 @@ class DesktopController extends ChangeNotifier {
   /// Checks the app rules for an action about to happen in the app under
   /// [x],[y] (clicks) or the frontmost app (keys). Asks the user when the
   /// rule says so. Throws [ActionRefused] when the action may not happen.
-  Future<void> _checkApp(String tool, String action, {int? x, int? y}) async {
+  ///
+  /// With [background], the action goes to that app through the
+  /// accessibility API while the user keeps the mouse and keyboard; otherwise
+  /// it takes the real ones, so it first waits for the user to pause.
+  Future<void> _checkApp(String tool, String action,
+      {int? x, int? y, AppInfo? background}) async {
+    if (background == null) await _waitForUser();
     // Every way this can go wrong refuses the action: a check that fails
     // open would let input reach apps the user wanted protected.
     List<AppInfo> targets;
     try {
-      targets = x != null && y != null
-          ? [await NativeBridge.appAtPoint(x, y)]
-          : await NativeBridge.keyboardTargets();
+      targets = background != null
+          ? [background]
+          : x != null && y != null
+              ? [await NativeBridge.appAtPoint(x, y)]
+              : await NativeBridge.keyboardTargets();
     } catch (e) {
       throw ActionRefused('Could not tell which app would receive this '
           'action ($e), so it was not performed.');
@@ -216,6 +225,9 @@ class DesktopController extends ChangeNotifier {
     if (targets.isEmpty) {
       throw const ActionRefused('Could not tell which app would receive this '
           'action, so it was not performed.');
+    }
+    if (background != null && background.bundleId == _selfBundleId) {
+      throw const ActionRefused('Agents may not control NextDesk itself.');
     }
     if (targets.any((a) => a.bundleId == _selfBundleId)) {
       // Agents must not drive NextDesk itself (its approve and resume
@@ -263,6 +275,12 @@ class DesktopController extends ChangeNotifier {
         throw ActionRefused('${app.name} needs the user\'s approval, and '
             'NextDesk cannot ask right now.');
       }
+      // In the background, give focus back to whatever the user was in.
+      AppInfo? userApp;
+      if (background != null) {
+        final front = await NativeBridge.keyboardTargets();
+        userApp = front.isNotEmpty ? front.first : null;
+      }
       await NativeBridge.activateSelf();
       final decision = await ask(ApprovalRequest(
         app: app,
@@ -275,7 +293,12 @@ class DesktopController extends ChangeNotifier {
       debugPrint('[rules] ${app.name}: user chose ${decision.name}');
       // Whatever the answer, hand focus back to the app the user was in;
       // NextDesk only came forward to ask.
-      await NativeBridge.activateApp(app.pid);
+      final back = background != null ? userApp : app;
+      if (back != null && back.bundleId != _selfBundleId) {
+        await NativeBridge.activateApp(back.pid);
+      } else if (background != null) {
+        await NativeBridge.hideSelf();
+      }
       if (decision == ApprovalDecision.deny) {
         throw ActionRefused('The user declined: $action in ${app.name}. '
             'Do not retry this action; ask the user what to do instead.');
@@ -284,6 +307,9 @@ class DesktopController extends ChangeNotifier {
       if (decision == ApprovalDecision.forTenMinutes) {
         _grants[key] = DateTime.now().add(_grantDuration);
       }
+      // Background actions go to the app by process id: nothing can land
+      // elsewhere, so there is no focus to re-check.
+      if (background != null) return;
       // Make sure the input will really land in the approved app.
       await Future.delayed(const Duration(milliseconds: 350));
       final now = x != null && y != null
@@ -297,6 +323,74 @@ class DesktopController extends ChangeNotifier {
     } finally {
       done.complete();
     }
+  }
+
+  static const _idleNeeded = 1.5;
+  static const _maxIdleWait = Duration(seconds: 20);
+
+  /// Waits until the user has not touched the mouse or keyboard for
+  /// [_idleNeeded] seconds, so an agent does not snatch the pointer from
+  /// under them. Refuses after [_maxIdleWait].
+  Future<void> _waitForUser() async {
+    if (config?.waitForUser == false) return;
+    final deadline = DateTime.now().add(_maxIdleWait);
+    while (true) {
+      final idle = await NativeBridge.hidIdleSeconds();
+      if (idle >= _idleNeeded) return;
+      if (_paused) throw const ActionRefused('Desktop control is paused');
+      if (DateTime.now().isAfter(deadline)) {
+        throw const ActionRefused(
+            'The user is using the mouse and keyboard, so this action, '
+            'which needs them, was not performed. Pass "app" to work in that '
+            'app in the background instead, or try again in a moment.');
+      }
+      await Future.delayed(Duration(
+          milliseconds: ((_idleNeeded - idle) * 1000).clamp(150, 1500).round()));
+    }
+  }
+
+  /// The app named by the "app" argument, for background actions, or null
+  /// when there is none.
+  Future<AppInfo?> _backgroundApp(Map<String, dynamic> args) async {
+    final name = (args['app'] as String?)?.trim();
+    if (name == null || name.isEmpty) return null;
+    final app = await NativeBridge.findApp(name);
+    if (app == null || !app.isKnown) {
+      throw ArgumentError('No running app called "$name". Open it first.');
+    }
+    return app;
+  }
+
+  /// The element a background action targets: by [id] from the app's tree,
+  /// by description, or under x,y.
+  Future<UiElement> _backgroundElement(
+      AppInfo app, Map<String, dynamic> args) async {
+    final tree = await NativeBridge.getUiTree(maxElements: 600, pid: app.pid);
+    final id = (args['id'] as num?)?.toInt();
+    final element = (args['element'] as String?)?.trim();
+    final x = (args['x'] as num?)?.round();
+    final y = (args['y'] as num?)?.round();
+    UiElement? found;
+    if (id != null) {
+      for (final e in tree.elements) {
+        if (e.id == id) found = e;
+      }
+    } else if (element != null && element.isNotEmpty) {
+      found = matchUiElement(element, tree.elements);
+    } else if (x != null && y != null) {
+      found = elementAt(x, y, tree.elements);
+    } else {
+      throw ArgumentError('Say which element: pass "element", "id" from '
+          'get_ui_tree with the same "app", or x,y.');
+    }
+    if (found == null) {
+      throw ActionRefused('No element in ${app.name}\'s accessibility tree '
+          'matches${element != null ? ' "$element"' : ''}. In the background '
+          'NextDesk can only use elements it can read; call get_ui_tree with '
+          '"app" to see them, or leave out "app" to use vision and the real '
+          'mouse.');
+    }
+    return found;
   }
 
   static String _quote(String text) {
@@ -320,7 +414,9 @@ class DesktopController extends ChangeNotifier {
 
   Future<ToolResult> _getUiTree(Map<String, dynamic> args) async {
     final max = (args['max_elements'] as num?)?.toInt() ?? 200;
-    final tree = await NativeBridge.getUiTree(maxElements: max.clamp(10, 600));
+    final app = await _backgroundApp(args);
+    final tree = await NativeBridge.getUiTree(
+        maxElements: max.clamp(10, 600), pid: app?.pid);
     final filter = (args['filter'] as String?)?.toLowerCase().trim();
     final elements = filter == null || filter.isEmpty
         ? tree.elements
@@ -373,6 +469,29 @@ class DesktopController extends ChangeNotifier {
 
   Future<ToolResult> _findElement(Map<String, dynamic> args) async {
     final description = _requireString(args, 'description');
+    final app = await _backgroundApp(args);
+    if (app != null) {
+      final tree =
+          await NativeBridge.getUiTree(maxElements: 600, pid: app.pid);
+      final match = matchUiElement(description, tree.elements);
+      if (match == null) {
+        return ToolResult({
+          'success': false,
+          'message': 'No element in ${app.name}\'s accessibility tree '
+              'matches "$description". Call get_ui_tree with "app" to see '
+              'what it has.',
+        });
+      }
+      return ToolResult({
+        'success': true,
+        'message': 'Found "$description" in ${app.name}',
+        'id': match.id,
+        'x': match.x,
+        'y': match.y,
+        'source': 'accessibility',
+        'seen': '${match.role} "${match.label}" in ${app.name}',
+      });
+    }
     final result = await findElement(description);
     if (!result.isSuccess) {
       return ToolResult({
@@ -394,6 +513,8 @@ class DesktopController extends ChangeNotifier {
   }
 
   Future<ToolResult> _click(Map<String, dynamic> args) async {
+    final app = await _backgroundApp(args);
+    if (app != null) return _pressInBackground(app, args);
     int? x = (args['x'] as num?)?.round();
     int? y = (args['y'] as num?)?.round();
     final element = (args['element'] as String?)?.trim();
@@ -427,6 +548,7 @@ class DesktopController extends ChangeNotifier {
     await _checkApp('click', what, x: x, y: y);
 
     if (x != null && y != null) {
+      NativeBridge.showAgentCursor(x, y).ignore();
       BixatKeyMouse.moveMouse(x: x, y: y);
       // Give the target app a moment to register the hover.
       await Future.delayed(const Duration(milliseconds: 60));
@@ -445,9 +567,37 @@ class DesktopController extends ChangeNotifier {
     });
   }
 
+  /// Clicks an element of [app] through the accessibility API: the pointer
+  /// does not move and the app does not come forward.
+  Future<ToolResult> _pressInBackground(
+      AppInfo app, Map<String, dynamic> args) async {
+    final button = (args['button'] as String? ?? 'left').toLowerCase();
+    final clicks = (args['clicks'] as num?)?.toInt() ?? 1;
+    if (clicks > 1 || button == 'middle') {
+      throw ArgumentError('Only a click or a right click works in the '
+          'background. Leave out "app" for a double click.');
+    }
+    final menu = button == 'right';
+    final element = await _backgroundElement(app, args);
+    final what = '${menu ? 'Open the menu of' : 'Press'} '
+        '${element.role} "${element.label}"';
+    await _checkApp('click', what, background: app);
+    await NativeBridge.pressElement(app.pid, element.id, menu: menu);
+    NativeBridge.showAgentCursor(element.x, element.y).ignore();
+    return ToolResult({
+      'success': true,
+      'message': '${menu ? 'Opened the menu of' : 'Pressed'} '
+          '${element.role} "${element.label}" in ${app.name} in the '
+          'background; the pointer did not move.',
+      'x': element.x,
+      'y': element.y,
+    });
+  }
+
   Future<ToolResult> _moveMouse(Map<String, dynamic> args) async {
     final x = _requireNum(args, 'x').round();
     final y = _requireNum(args, 'y').round();
+    await _waitForUser();
     BixatKeyMouse.moveMouse(x: x, y: y);
     return ToolResult(
         {'success': true, 'message': 'Mouse moved to ($x, $y)', 'x': x, 'y': y});
@@ -503,6 +653,21 @@ class DesktopController extends ChangeNotifier {
 
   Future<ToolResult> _typeText(Map<String, dynamic> args) async {
     final text = _requireString(args, 'text');
+    final app = await _backgroundApp(args);
+    if (app != null) {
+      final hasTarget = args['id'] != null || args['element'] != null;
+      final target = hasTarget ? await _backgroundElement(app, args) : null;
+      await _checkApp('type_text', 'Type ${_quote(text)}', background: app);
+      final how = await NativeBridge.insertText(app.pid, text, id: target?.id);
+      if (target != null) {
+        NativeBridge.showAgentCursor(target.x, target.y).ignore();
+      }
+      return ToolResult({
+        'success': true,
+        'message': '${how == 'appended' ? 'Appended' : 'Inserted'} '
+            '${text.length} characters in ${app.name} in the background.',
+      });
+    }
     await _checkApp('type_text', 'Type ${_quote(text)}');
     BixatKeyMouse.enterText(text: text);
     return ToolResult(
@@ -513,6 +678,20 @@ class DesktopController extends ChangeNotifier {
     final raw = args['keys'];
     final names = raw is List ? raw : [raw];
     final keys = parseKeys(names);
+    final app = await _backgroundApp(args);
+    if (app != null) {
+      final combo = macKeyCombination(keys);
+      await _checkApp(
+          'press_keys', 'Press ${keys.map((k) => k.name).join(' + ')}',
+          background: app);
+      await NativeBridge.postKeys(app.pid, combo.codes, combo.flags);
+      return ToolResult({
+        'success': true,
+        'message': 'Sent ${keys.map((k) => k.name).join(' + ')} to '
+            '${app.name} in the background. Some apps ignore keys while '
+            'they are not in front; check the result with get_ui_tree.',
+      });
+    }
     await _checkApp('press_keys', 'Press ${keys.map((k) => k.name).join(' + ')}');
     BixatKeyMouse.simulateKeyCombination(keys: keys);
     return ToolResult({
@@ -553,6 +732,15 @@ class DesktopController extends ChangeNotifier {
 
   // ------------------------------------------------------------ definitions
 
+  static const _appArg = {
+    'type': 'string',
+    'description':
+        'Work in this app in the background (name or bundle id, e.g. '
+        '"Notes"): the user keeps the mouse and keyboard, the pointer does '
+        'not move and the app does not come forward. Uses its accessibility '
+        'tree, so it works for standard controls, not custom-drawn ones.',
+  };
+
   List<DesktopTool> _buildTools() => [
         DesktopTool(
           name: 'screenshot',
@@ -568,10 +756,12 @@ class DesktopController extends ChangeNotifier {
           acts: false,
           description:
               'Lists the buttons, fields, menus and other labelled elements of '
-              'the frontmost app from the macOS accessibility tree, with exact '
-              'centre coordinates. Faster and more precise than vision; try it '
-              'before find_element for standard apps.',
+              'the frontmost app (or of "app") from the macOS accessibility '
+              'tree, with ids and exact centre coordinates. Faster and more '
+              'precise than vision; try it before find_element for standard '
+              'apps.',
           inputSchema: _schema({
+            'app': _appArg,
             'filter': {
               'type': 'string',
               'description':
@@ -590,8 +780,10 @@ class DesktopController extends ChangeNotifier {
           description:
               'Finds a UI element by description and returns its centre in '
               'screen points. Looks in the accessibility tree first, then uses '
-              'a vision model on a fresh screenshot.',
+              'a vision model on a fresh screenshot. With "app", looks only in '
+              'that app\'s accessibility tree and also returns its id.',
           inputSchema: _schema({
+            'app': _appArg,
             'description': {
               'type': 'string',
               'description':
@@ -608,8 +800,16 @@ class DesktopController extends ChangeNotifier {
           description:
               'Clicks at x,y (screen points), or on an element found by '
               'description, or at the current mouse position if neither is '
-              'given. Supports right click and double click.',
+              'given. Supports right click and double click. With "app", '
+              'presses the element in the background instead (click or right '
+              'click only).',
           inputSchema: _schema({
+            'app': _appArg,
+            'id': {
+              'type': 'integer',
+              'description':
+                  'With "app": element id from get_ui_tree for the same app'
+            },
             'x': {'type': 'integer', 'description': 'X in screen points'},
             'y': {'type': 'integer', 'description': 'Y in screen points'},
             'element': {
@@ -678,9 +878,21 @@ class DesktopController extends ChangeNotifier {
         ),
         DesktopTool(
           name: 'type_text',
-          description: 'Types text into the focused field.',
+          description:
+              'Types text into the focused field. With "app", inserts it at '
+              'that app\'s caret in the background, or into the field given '
+              'by "element" or "id".',
           inputSchema: _schema({
             'text': {'type': 'string'},
+            'app': _appArg,
+            'element': {
+              'type': 'string',
+              'description': 'With "app": the text field, e.g. "the To field"'
+            },
+            'id': {
+              'type': 'integer',
+              'description': 'With "app": text field id from get_ui_tree'
+            },
           }, required: [
             'text'
           ]),
@@ -694,6 +906,12 @@ class DesktopController extends ChangeNotifier {
               '["esc"], ["arrowDown"]. On macOS "delete" is Backspace and '
               '"forwardDelete" is Delete.',
           inputSchema: _schema({
+            'app': {
+              'type': 'string',
+              'description': 'Send the keys only to this app, in the '
+                  'background. Most standard apps accept them; some ignore '
+                  'keys while they are not in front.',
+            },
             'keys': {
               'type': 'array',
               'items': {'type': 'string'},

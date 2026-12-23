@@ -73,12 +73,14 @@ class UiElement {
 
 class UiTree {
   final String app;
+  final int pid;
   final String window;
   final List<UiElement> elements;
   final bool truncated;
 
   const UiTree({
     required this.app,
+    this.pid = 0,
     required this.window,
     required this.elements,
     required this.truncated,
@@ -97,13 +99,19 @@ class AppInfo {
   final String name;
   final String bundleId;
   final int pid;
+  final bool frontmost;
 
-  const AppInfo({required this.name, required this.bundleId, required this.pid});
+  const AppInfo(
+      {required this.name,
+      required this.bundleId,
+      required this.pid,
+      this.frontmost = false});
 
   factory AppInfo.fromMap(Map<Object?, Object?>? map) => AppInfo(
         name: map?['name'] as String? ?? '',
         bundleId: map?['bundleId'] as String? ?? '',
         pid: map?['pid'] as int? ?? 0,
+        frontmost: map?['frontmost'] as bool? ?? false,
       );
 
   bool get isKnown => pid != 0;
@@ -171,21 +179,58 @@ class NativeBridge {
   static Future<void> openPrivacySettings(String pane) =>
       _channel.invokeMethod('openPrivacySettings', {'pane': pane});
 
-  /// Reads the accessibility tree of the frontmost app. Throws a
+  /// Reads the accessibility tree of the frontmost app, or of the app with
+  /// [pid] even while it is behind other windows. Throws a
   /// [PlatformException] with code `no_accessibility` without the permission.
-  static Future<UiTree> getUiTree({int maxElements = 300}) async {
+  static Future<UiTree> getUiTree({int maxElements = 300, int? pid}) async {
     final map = await _channel.invokeMapMethod<String, Object?>(
       'getUiTree',
-      {'maxElements': maxElements},
+      {'maxElements': maxElements, if (pid != null) 'pid': pid},
     );
     final elements = (map?['elements'] as List? ?? [])
         .map((e) => UiElement.fromMap(e as Map<Object?, Object?>))
         .toList();
     return UiTree(
       app: map?['app'] as String? ?? '',
+      pid: map?['pid'] as int? ?? 0,
       window: map?['window'] as String? ?? '',
       elements: elements,
       truncated: map?['truncated'] as bool? ?? false,
     );
   }
+
+  // ---------------------------------------------------- background actions
+
+  /// A running app by name or bundle id, or null.
+  static Future<AppInfo?> findApp(String name) async {
+    final map = await _channel
+        .invokeMapMethod<Object?, Object?>('findApp', {'name': name});
+    return map == null ? null : AppInfo.fromMap(map);
+  }
+
+  /// Presses element [id] of the last tree read for [pid] through the
+  /// accessibility API, or opens its context menu when [menu] is set. The
+  /// pointer does not move and the app does not come forward.
+  static Future<void> pressElement(int pid, int id, {bool menu = false}) =>
+      _channel.invokeMethod(
+          'pressElement', {'pid': pid, 'id': id, 'menu': menu});
+
+  /// Inserts [text] at the caret of element [id], or of [pid]'s focused
+  /// element, without keystrokes. Returns "inserted" or "appended".
+  static Future<String?> insertText(int pid, String text, {int? id}) =>
+      _channel.invokeMethod<String>(
+          'insertText', {'pid': pid, 'text': text, if (id != null) 'id': id});
+
+  /// Sends key presses to [pid] only, with modifier [flags] held.
+  static Future<void> postKeys(int pid, List<int> keyCodes, int flags) =>
+      _channel.invokeMethod(
+          'postKeys', {'pid': pid, 'keyCodes': keyCodes, 'flags': flags});
+
+  /// Seconds since the user last used a real mouse, trackpad or keyboard.
+  static Future<double> hidIdleSeconds() async =>
+      (await _channel.invokeMethod<num>('hidIdleSeconds'))?.toDouble() ?? 0;
+
+  /// Briefly marks the screen point where an agent acted.
+  static Future<void> showAgentCursor(int x, int y) =>
+      _channel.invokeMethod('showAgentCursor', {'x': x, 'y': y});
 }

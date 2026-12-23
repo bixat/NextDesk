@@ -49,6 +49,10 @@ final class NativeBridge {
   private let axQueue = DispatchQueue(label: "dev.bixat.nextdesk.ax", qos: .userInitiated)
 
   private var hotkeyMonitors: [Any] = []
+  /// The elements of the last tree read for each app, by id, so background
+  /// actions can act on them. Only touched on [axQueue].
+  private var elementCache: [pid_t: [AXUIElement]] = [:]
+  private lazy var agentCursor = AgentCursor()
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "nextdesk/native", binaryMessenger: messenger)
@@ -151,22 +155,161 @@ final class NativeBridge {
       NSApp.windows.first?.makeKeyAndOrderFront(nil)
       result(true)
     case "getUiTree":
+      // The frontmost app, or the app with "pid" (works while it is behind
+      // other windows).
       let args = call.arguments as? [String: Any]
       let maxElements = args?["maxElements"] as? Int ?? 300
       guard AXIsProcessTrusted() else {
-        result(FlutterError(
-          code: "no_accessibility",
-          message: "Accessibility permission is not granted to NextDesk.",
-          details: nil))
+        result(noAccessibility())
         return
       }
+      let app: NSRunningApplication?
+      if let pid = args?["pid"] as? Int, pid > 0 {
+        app = NSRunningApplication(processIdentifier: pid_t(pid))
+        if app == nil {
+          result(FlutterError(code: "no_app", message: "That app is not running.", details: nil))
+          return
+        }
+      } else {
+        app = NSWorkspace.shared.frontmostApplication
+      }
       axQueue.async {
-        let tree = AccessibilityReader(maxElements: maxElements).readFrontmostApp()
+        let (tree, refs) = AccessibilityReader(maxElements: maxElements).read(app)
+        if let app = app { self.elementCache[app.processIdentifier] = refs }
         DispatchQueue.main.async { result(tree) }
       }
+    case "findApp":
+      // A running app with windows, by name or bundle id.
+      let query = ((call.arguments as? [String: Any])?["name"] as? String ?? "")
+        .trimmingCharacters(in: .whitespaces).lowercased()
+      let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+      let match = apps.first { ($0.localizedName ?? "").lowercased() == query || ($0.bundleIdentifier ?? "").lowercased() == query }
+        ?? apps.first { ($0.localizedName ?? "").lowercased().contains(query) && !query.isEmpty }
+      result(match.map { appInfo($0) })
+    case "pressElement":
+      // Presses an element from the last tree read of its app, without
+      // moving the pointer or bringing the app forward.
+      let args = call.arguments as? [String: Any]
+      let pid = pid_t(args?["pid"] as? Int ?? 0)
+      let id = args?["id"] as? Int ?? -1
+      let action = (args?["menu"] as? Bool ?? false) ? kAXShowMenuAction : kAXPressAction
+      axQueue.async {
+        let outcome: Any?
+        if let element = self.cachedElement(pid, id) {
+          let error = AXUIElementPerformAction(element, action as CFString)
+          outcome = error == .success ? true : FlutterError(
+            code: "ax_\(error.rawValue)",
+            message: error == .actionUnsupported
+              ? "This element cannot be pressed in the background."
+              : "The app did not accept the action (AX error \(error.rawValue)).",
+            details: nil)
+        } else {
+          outcome = self.staleElement()
+        }
+        DispatchQueue.main.async { result(outcome) }
+      }
+    case "insertText":
+      // Inserts text at the caret of an element (or the app's focused
+      // element) through the accessibility API: no keystrokes, no focus change.
+      let args = call.arguments as? [String: Any]
+      let pid = pid_t(args?["pid"] as? Int ?? 0)
+      let text = args?["text"] as? String ?? ""
+      let id = args?["id"] as? Int
+      axQueue.async {
+        let outcome: Any?
+        var target: AXUIElement?
+        if let id = id {
+          target = self.cachedElement(pid, id)
+        } else {
+          var focused: CFTypeRef?
+          let appElement = AXUIElementCreateApplication(pid)
+          if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+             let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            target = (focused as! AXUIElement)
+          }
+        }
+        if let element = target {
+          outcome = Self.insert(text, into: element) ?? FlutterError(
+            code: "not_editable",
+            message: "That element does not accept text in the background.",
+            details: nil)
+        } else {
+          outcome = id == nil
+            ? FlutterError(code: "no_focus", message: "The app has no focused text field. Pass the id of a text field from get_ui_tree.", details: nil)
+            : self.staleElement()
+        }
+        DispatchQueue.main.async { result(outcome) }
+      }
+    case "postKeys":
+      // Sends key presses to one app only. Modifiers go in "flags".
+      let args = call.arguments as? [String: Any]
+      let pid = pid_t(args?["pid"] as? Int ?? 0)
+      let codes = args?["keyCodes"] as? [Int] ?? []
+      let flags = CGEventFlags(rawValue: UInt64(args?["flags"] as? Int ?? 0))
+      // A private source keeps the user's own modifier keys out of it.
+      let source = CGEventSource(stateID: .privateState)
+      for code in codes {
+        for down in [true, false] {
+          if let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) {
+            event.flags = flags
+            event.postToPid(pid)
+          }
+          usleep(8_000)
+        }
+      }
+      result(true)
+    case "hidIdleSeconds":
+      // Seconds since the user last touched a real mouse, trackpad or key.
+      // Synthetic events do not count.
+      result(CGEventSource.secondsSinceLastEventType(
+        .hidSystemState, eventType: CGEventType(rawValue: ~0)!))
+    case "showAgentCursor":
+      let args = call.arguments as? [String: Any]
+      agentCursor.show(
+        x: (args?["x"] as? NSNumber)?.doubleValue ?? 0,
+        y: (args?["y"] as? NSNumber)?.doubleValue ?? 0)
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func noAccessibility() -> FlutterError {
+    FlutterError(code: "no_accessibility",
+                 message: "Accessibility permission is not granted to NextDesk.",
+                 details: nil)
+  }
+
+  private func staleElement() -> FlutterError {
+    FlutterError(code: "stale_element",
+                 message: "That element is no longer known; read the app's UI tree again.",
+                 details: nil)
+  }
+
+  private func cachedElement(_ pid: pid_t, _ id: Int) -> AXUIElement? {
+    guard let refs = elementCache[pid], id >= 0, id < refs.count else { return nil }
+    return refs[id]
+  }
+
+  /// Inserts [text] at the caret (replacing any selection), or appends it to
+  /// the value. Returns how, or nil when the element does not take text.
+  private static func insert(_ text: String, into element: AXUIElement) -> String? {
+    var settable: DarwinBoolean = false
+    if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+       settable.boolValue,
+       AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+      return "inserted"
+    }
+    if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
+       settable.boolValue {
+      var current: CFTypeRef?
+      AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &current)
+      let value = ((current as? String) ?? "") + text
+      if AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success {
+        return "appended"
+      }
+    }
+    return nil
   }
 
   private func appInfo(_ app: NSRunningApplication?) -> [String: Any] {
@@ -175,6 +318,7 @@ final class NativeBridge {
       "name": app.localizedName ?? "",
       "bundleId": app.bundleIdentifier ?? "",
       "pid": Int(app.processIdentifier),
+      "frontmost": app.isActive,
     ]
   }
 
@@ -191,7 +335,57 @@ final class NativeBridge {
   }
 }
 
-/// Walks the accessibility tree of the frontmost application and returns a
+/// A ring that briefly marks where an agent acted, so the user can see it.
+/// It never takes focus or mouse events.
+private final class AgentCursor {
+  private let size: CGFloat = 44
+  private lazy var panel: NSPanel = {
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+                        styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: true)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = false
+    panel.ignoresMouseEvents = true
+    panel.level = .screenSaver
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+    panel.contentView = RingView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+    return panel
+  }()
+  private var hideWork: DispatchWorkItem?
+
+  /// [x],[y] are global points with the origin at the top-left of the
+  /// primary display.
+  func show(x: Double, y: Double) {
+    let height = NSScreen.screens.first?.frame.height ?? 0
+    panel.setFrameOrigin(NSPoint(x: x - Double(size) / 2, y: Double(height) - y - Double(size) / 2))
+    panel.alphaValue = 1
+    panel.orderFrontRegardless()
+    hideWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let panel = self?.panel else { return }
+      NSAnimationContext.runAnimationGroup({ context in
+        context.duration = 0.4
+        panel.animator().alphaValue = 0
+      }, completionHandler: { panel.orderOut(nil) })
+    }
+    hideWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+  }
+
+  private final class RingView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+      let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 4, dy: 4))
+      ring.lineWidth = 4
+      NSColor(red: 0.33, green: 0.62, blue: 0.98, alpha: 0.95).setStroke()
+      ring.stroke()
+      NSColor(red: 0.33, green: 0.62, blue: 0.98, alpha: 0.25).setFill()
+      ring.fill()
+    }
+  }
+}
+
+/// Walks the accessibility tree of an application and returns a
 /// flat list of visible, labelled or interactive elements.
 private struct AccessibilityReader {
   let maxElements: Int
@@ -205,9 +399,11 @@ private struct AccessibilityReader {
     "AXToolbarButton", "AXDockItem",
   ]
 
-  func readFrontmostApp() -> [String: Any] {
-    guard let app = NSWorkspace.shared.frontmostApplication else {
-      return ["app": "", "window": "", "elements": [], "truncated": false]
+  /// Reads [app]'s focused window (or first windows) and menu bar. Returns
+  /// the tree and the elements behind its ids.
+  func read(_ app: NSRunningApplication?) -> ([String: Any], [AXUIElement]) {
+    guard let app = app else {
+      return (["app": "", "window": "", "elements": [], "truncated": false], [])
     }
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(appElement, 1.0)
@@ -225,6 +421,7 @@ private struct AccessibilityReader {
     }
 
     var elements: [[String: Any]] = []
+    var refs: [AXUIElement] = []
     var truncated = false
     var queue: [(AXUIElement, Int)] = roots.map { ($0, 0) }
     var index = 0
@@ -237,6 +434,7 @@ private struct AccessibilityReader {
       }
       if let info = describe(element) {
         elements.append(info.merging(["id": elements.count]) { $1 })
+        refs.append(element)
       }
       if depth < maxDepth, let children: [AXUIElement] = attribute(element, kAXChildrenAttribute) {
         // Collapsed menus have hidden children; skip their items.
@@ -246,12 +444,13 @@ private struct AccessibilityReader {
       }
     }
 
-    return [
+    return ([
       "app": app.localizedName ?? "",
+      "pid": Int(app.processIdentifier),
       "window": windowTitle,
       "elements": elements,
       "truncated": truncated,
-    ]
+    ], refs)
   }
 
   private func describe(_ element: AXUIElement) -> [String: Any]? {

@@ -75,6 +75,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         final left = [
           _stopCard(controller),
           const SizedBox(height: AppTheme.spaceMd),
+          _sharingCard(config),
+          const SizedBox(height: AppTheme.spaceMd),
           _serverCard(config, server),
           const SizedBox(height: AppTheme.spaceMd),
           _permissionsCard(),
@@ -173,6 +175,32 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
             backgroundColor:
                 paused ? AppTheme.primaryPurple : AppTheme.errorRed,
           ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _sharingCard(ConfigService config) {
+    return _card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Expanded(
+            child: Text('Working at the same time',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          ),
+          Switch(
+            value: config.waitForUser,
+            onChanged: (v) => config.setWaitForUser(v),
+          ),
+        ]),
+        const SizedBox(height: AppTheme.spaceXs),
+        const Text(
+          'Agents work in an app in the background when they can: they press '
+          'buttons and type through the accessibility API, so your pointer '
+          'stays yours. A blue ring shows where they act. When an action needs '
+          'the real mouse or keyboard, the switch makes it wait until you stop '
+          'using them for a moment.',
+          style: TextStyle(color: AppTheme.textSecondary),
         ),
       ]),
     );

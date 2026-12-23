@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Background mode.** Pass `app` to `get_ui_tree`, `find_element`, `click`, `type_text` and `press_keys` to work in that app through the accessibility API, without moving the user's pointer or bringing the app forward.
+- Actions that need the real mouse and keyboard wait until the user pauses (setting: **Working at the same time**, on by default).
+- A blue ring shows where an agent acted.
+- Benchmark against screenshot-only clicking in `tool/benchmark`, with results in the README.
+
 ## 2.0.0
 
 NextDesk now gives any AI agent control of the Mac, not only its own.
