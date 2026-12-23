@@ -119,6 +119,30 @@ class AppInfo {
   bool get isKnown => pid != 0;
 }
 
+/// An installed app, for picking one in the app rules list. [name] and
+/// [bundleId] are what rules match; [displayName] is for showing.
+class InstalledApp {
+  final String name;
+  final String bundleId;
+  final String displayName;
+
+  const InstalledApp(
+      {required this.name, required this.bundleId, required this.displayName});
+
+  factory InstalledApp.fromMap(Map<Object?, Object?> map) => InstalledApp(
+        name: map['name'] as String? ?? '',
+        bundleId: map['bundleId'] as String? ?? '',
+        displayName: map['displayName'] as String? ?? '',
+      );
+
+  /// Whether a rule for [key] applies to this app.
+  bool matches(String key) {
+    final k = key.toLowerCase();
+    return k.isNotEmpty &&
+        (k == name.toLowerCase() || k == bundleId.toLowerCase());
+  }
+}
+
 /// Calls into the native code: `macos/Runner/MainFlutterWindow.swift` on
 /// macOS, `windows/runner/native_bridge.cpp` on Windows.
 class NativeBridge {
@@ -219,6 +243,26 @@ class NativeBridge {
       elements: elements,
       truncated: map?['truncated'] as bool? ?? false,
     );
+  }
+
+  /// Installed apps (macOS app folders, the Windows Start menu), sorted by
+  /// name. Empty if they can't be read.
+  static Future<List<InstalledApp>> installedApps() async {
+    try {
+      final list =
+          await _channel.invokeListMethod<Object?>('installedApps') ?? const [];
+      final apps = [
+        for (final item in list)
+          InstalledApp.fromMap(item as Map<Object?, Object?>)
+      ]..removeWhere((a) => a.name.isEmpty);
+      apps.sort((a, b) =>
+          a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+      return apps;
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
   }
 
   // ---------------------------------------------------- background actions

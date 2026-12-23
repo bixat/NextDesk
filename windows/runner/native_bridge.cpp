@@ -1,5 +1,6 @@
 #include "native_bridge.h"
 
+#include <ShlObj.h>
 #include <UIAutomation.h>
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
@@ -9,6 +10,8 @@
 #include <atomic>
 #include <cmath>
 #include <cwctype>
+#include <filesystem>
+#include <set>
 #include <map>
 #include <string>
 #include <vector>
@@ -805,6 +808,55 @@ Reply PostKeys(DWORD pid, const EncodableList& codes, int64_t flags,
   return Ok(EncodableValue(true));
 }
 
+// ------------------------------------------------------------ installed apps
+
+// Programs in the Start menu (all users and this user), by the program name
+// NextDesk uses for app rules. Runs on the automation thread (COM).
+Reply InstalledApps() {
+  std::set<std::wstring> seen;
+  EncodableList apps;
+  for (REFKNOWNFOLDERID folder : {FOLDERID_CommonPrograms, FOLDERID_Programs}) {
+    PWSTR path = nullptr;
+    if (FAILED(SHGetKnownFolderPath(folder, 0, nullptr, &path))) continue;
+    std::filesystem::path root(path);
+    CoTaskMemFree(path);
+    std::error_code error;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             root, std::filesystem::directory_options::skip_permission_denied, error);
+         it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+      if (error) break;
+      const std::filesystem::path& file = it->path();
+      if (Lower(file.extension().wstring()) != L".lnk") continue;
+      std::wstring display = file.stem().wstring();
+      if (Lower(display).find(L"uninstall") != std::wstring::npos) continue;
+      ComPtr<IShellLinkW> link;
+      ComPtr<IPersistFile> persist;
+      if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&link))) ||
+          FAILED(link.As(&persist)) ||
+          FAILED(persist->Load(file.c_str(), STGM_READ))) {
+        continue;
+      }
+      wchar_t target[MAX_PATH] = L"";
+      if (FAILED(link->GetPath(target, MAX_PATH, nullptr, SLGP_RAWPATH)) || !target[0]) continue;
+      wchar_t expanded[MAX_PATH] = L"";
+      ExpandEnvironmentStringsW(target, expanded, MAX_PATH);
+      std::filesystem::path exe(expanded);
+      if (Lower(exe.extension().wstring()) != L".exe") continue;
+      std::wstring name = exe.stem().wstring();
+      std::wstring key = Lower(name);
+      if (key.find(L"uninst") != std::wstring::npos || seen.count(key)) continue;
+      seen.insert(key);
+      apps.push_back(EncodableValue(EncodableMap{
+          {EncodableValue("name"), EncodableValue(Utf8(name))},
+          {EncodableValue("bundleId"), EncodableValue(Utf8(Lower(exe.filename().wstring())))},
+          {EncodableValue("displayName"), EncodableValue(Utf8(display))},
+      }));
+    }
+  }
+  return Ok(EncodableValue(std::move(apps)));
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------- bridge
@@ -1017,6 +1069,8 @@ void NativeBridge::Handle(const flutter::MethodCall<EncodableValue>& call,
         deliver(PostKeys(pid, list, flags, element_window));
       });
     });
+  } else if (method == "installedApps") {
+    RunOnAutomationThread([deliver] { deliver(InstalledApps()); });
   } else if (method == "hidIdleSeconds") {
     ULONGLONG last = g_last_user_input.load();
     ULONGLONG now = GetTickCount64();

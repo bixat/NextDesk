@@ -270,6 +270,12 @@ final class NativeBridge {
         }
       }
       result(true)
+    case "installedApps":
+      // Apps in the usual folders, for picking an app in the rules list.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let apps = Self.installedApps()
+        DispatchQueue.main.async { result(apps) }
+      }
     case "hidIdleSeconds":
       // Seconds since the user last touched a real mouse, trackpad or key.
       // Synthetic events do not count.
@@ -284,6 +290,29 @@ final class NativeBridge {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private static func installedApps() -> [[String: Any]] {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let folders = ["/Applications", "/Applications/Utilities", "/System/Applications",
+                   "/System/Applications/Utilities", "\(home)/Applications"]
+    var seen = Set<String>()
+    var apps: [[String: Any]] = []
+    for folder in folders {
+      let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+      for file in names where file.hasSuffix(".app") {
+        let bundle = Bundle(path: "\(folder)/\(file)")
+        let bundleId = bundle?.bundleIdentifier ?? ""
+        let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+          ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+          ?? String(file.dropLast(4))
+        let key = bundleId.isEmpty ? name.lowercased() : bundleId.lowercased()
+        guard !seen.contains(key) else { continue }
+        seen.insert(key)
+        apps.append(["name": name, "bundleId": bundleId, "displayName": String(file.dropLast(4))])
+      }
+    }
+    return apps
   }
 
   private func noAccessibility() -> FlutterError {

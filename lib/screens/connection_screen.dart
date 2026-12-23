@@ -26,6 +26,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   bool _showToken = false;
   late final TextEditingController _port;
   final TextEditingController _newApp = TextEditingController();
+  final FocusNode _newAppFocus = FocusNode();
+  List<InstalledApp> _installed = const [];
+  bool _showNotInstalled = false;
 
   @override
   void initState() {
@@ -33,6 +36,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     _port = TextEditingController(
         text: context.read<ConfigService>().mcpPort.toString());
     _refreshPermissions();
+    NativeBridge.installedApps().then((apps) {
+      if (mounted) setState(() => _installed = apps);
+    });
     // Permissions are granted in System Settings; notice when that happens.
     _permissionTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _refreshPermissions());
@@ -43,6 +49,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     _permissionTimer?.cancel();
     _port.dispose();
     _newApp.dispose();
+    _newAppFocus.dispose();
     super.dispose();
   }
 
@@ -352,14 +359,61 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   Widget _appRulesCard(ConfigService config) {
     final rules = config.appRules;
+    InstalledApp? installedFor(String key) {
+      for (final app in _installed) {
+        if (app.matches(key)) return app;
+      }
+      return null;
+    }
+
+    // Rules for installed apps come first; the default rules for apps that
+    // are not installed stay in force (in case they are installed later)
+    // but fold away.
     final names = rules.rules.keys.toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final known = _installed.isNotEmpty;
+    final shown = [
+      for (final n in names)
+        if (!known || installedFor(n) != null) n
+    ];
+    final hidden = [
+      for (final n in names)
+        if (known && installedFor(n) == null) n
+    ];
 
-    void addApp() {
-      final name = _newApp.text.trim();
+    void addRule(String key) {
+      final name = key.trim();
       if (name.isEmpty) return;
       config.setAppRules(rules.withRule(name, AppPolicy.ask));
       _newApp.clear();
+    }
+
+    Widget ruleRow(String key) {
+      final app = installedFor(key);
+      final label = app?.displayName ?? key;
+      return Row(children: [
+        Expanded(
+          child: Text.rich(TextSpan(children: [
+            TextSpan(
+                text: label,
+                style: const TextStyle(color: AppTheme.textSecondary)),
+            if (label.toLowerCase() != key.toLowerCase())
+              TextSpan(
+                  text: '  $key',
+                  style: const TextStyle(
+                      color: AppTheme.textTertiary, fontSize: 12)),
+          ])),
+        ),
+        _policyMenu(rules.rules[key]!,
+            (p) => config.setAppRules(rules.withRule(key, p))),
+        IconButton(
+          tooltip: 'Remove rule',
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          onPressed: () => config.setAppRules(rules.withRule(key, null)),
+          icon: const Icon(Icons.close_rounded, color: AppTheme.textTertiary),
+        ),
+      ]);
     }
 
     return _card(
@@ -381,38 +435,91 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
               (p) => config.setAppRules(rules.withDefault(p))),
         ]),
         const Divider(color: AppTheme.borderSubtle),
-        for (final name in names)
-          Row(children: [
-            Expanded(
-              child: Text(name,
-                  style: const TextStyle(color: AppTheme.textSecondary)),
-            ),
-            _policyMenu(rules.rules[name]!,
-                (p) => config.setAppRules(rules.withRule(name, p))),
-            IconButton(
-              tooltip: 'Remove rule',
-              visualDensity: VisualDensity.compact,
-              iconSize: 18,
-              onPressed: () => config.setAppRules(rules.withRule(name, null)),
-              icon: const Icon(Icons.close_rounded,
-                  color: AppTheme.textTertiary),
-            ),
-          ]),
+        for (final name in shown) ruleRow(name),
+        if (hidden.isNotEmpty) ...[
+          TextButton.icon(
+            onPressed: () =>
+                setState(() => _showNotInstalled = !_showNotInstalled),
+            icon: Icon(
+                _showNotInstalled
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 18),
+            label: Text(
+                '${hidden.length} more for apps you don\'t have '
+                '(kept in case you install them)',
+                style: const TextStyle(fontSize: 12)),
+          ),
+          if (_showNotInstalled) for (final name in hidden) ruleRow(name),
+        ],
         const SizedBox(height: AppTheme.spaceSm),
         Row(children: [
           Expanded(
-            child: TextField(
-              controller: _newApp,
-              onSubmitted: (_) => addApp(),
-              style: const TextStyle(color: AppTheme.textPrimary),
-              decoration: const InputDecoration(
-                isDense: true,
-                hintText: 'App name or bundle id, e.g. Safari',
+            child: RawAutocomplete<InstalledApp>(
+              textEditingController: _newApp,
+              focusNode: _newAppFocus,
+              displayStringForOption: (app) => app.displayName,
+              optionsBuilder: (value) {
+                final q = value.text.trim().toLowerCase();
+                if (q.isEmpty) return const [];
+                return _installed
+                    .where((a) =>
+                        !rules.rules.keys.any(a.matches) &&
+                        (a.displayName.toLowerCase().contains(q) ||
+                            a.name.toLowerCase().contains(q)))
+                    .take(8);
+              },
+              onSelected: (app) => addRule(app.name),
+              fieldViewBuilder: (context, controller, focus, onSubmit) =>
+                  TextField(
+                controller: controller,
+                focusNode: focus,
+                onSubmitted: (_) => addRule(controller.text),
+                style: const TextStyle(color: AppTheme.textPrimary),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: _installed.isEmpty
+                      ? 'App name or bundle id, e.g. Safari'
+                      : 'Add an app: start typing its name',
+                ),
+              ),
+              optionsViewBuilder: (context, onSelected, options) => Align(
+                alignment: Alignment.topLeft,
+                child: Material(
+                  color: AppTheme.surfaceLight,
+                  elevation: 4,
+                  borderRadius: BorderRadius.circular(8),
+                  child: ConstrainedBox(
+                    constraints:
+                        const BoxConstraints(maxHeight: 280, maxWidth: 420),
+                    child: ListView(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      children: [
+                        for (final app in options)
+                          ListTile(
+                            dense: true,
+                            title: Text(app.displayName,
+                                style: const TextStyle(
+                                    color: AppTheme.textPrimary)),
+                            subtitle: Text(
+                                app.bundleId.isEmpty ? app.name : app.bundleId,
+                                style: const TextStyle(
+                                    color: AppTheme.textTertiary,
+                                    fontSize: 11)),
+                            onTap: () => onSelected(app),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
           const SizedBox(width: AppTheme.spaceSm),
-          TextButton(onPressed: addApp, child: const Text('Add')),
+          TextButton(
+              onPressed: () => addRule(_newApp.text),
+              child: const Text('Add')),
           TextButton(
             onPressed: () => config.setAppRules(
                 AppRules.defaults.withDefault(rules.defaultPolicy)),

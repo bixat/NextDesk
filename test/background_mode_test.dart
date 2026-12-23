@@ -96,6 +96,15 @@ void main() {
     });
   });
 
+  test('installed apps match rules by name or bundle id', () {
+    const app = InstalledApp(
+        name: 'Telegram', bundleId: 'ru.keepcoder.Telegram', displayName: 'Telegram');
+    expect(app.matches('telegram'), isTrue);
+    expect(app.matches('RU.KEEPCODER.TELEGRAM'), isTrue);
+    expect(app.matches('Tele'), isFalse);
+    expect(app.matches(''), isFalse);
+  });
+
   test('tools that act in an app offer the "app" argument', () {
     final controller = DesktopController();
     for (final name in [
