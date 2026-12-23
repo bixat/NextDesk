@@ -249,6 +249,21 @@ void BringToFront(HWND window) {
   if (attached) AttachThreadInput(foreground, self, FALSE);
 }
 
+// Some controls take focus when pressed through UI Automation (classic
+// buttons get a simulated click), which can bring their window forward. A
+// background action must leave the user's window in front, so this puts
+// [before] back if the foreground changes within a moment.
+void KeepForeground(HWND before) {
+  if (!before) return;
+  for (int i = 0; i < 8; i++) {
+    if (GetForegroundWindow() != before) {
+      BringToFront(before);
+      return;
+    }
+    Sleep(50);
+  }
+}
+
 // ------------------------------------------------------------ user idle time
 
 std::atomic<ULONGLONG> g_last_user_input{0};
@@ -755,7 +770,8 @@ bool IsExtendedKey(UINT key) {
 
 // Posts key presses to the focused control of [pid]'s window. Modifiers
 // cannot be held this way: Windows apps read them from the real keyboard.
-Reply PostKeys(DWORD pid, const EncodableList& codes, int64_t flags) {
+Reply PostKeys(DWORD pid, const EncodableList& codes, int64_t flags,
+               HWND element_window) {
   if (flags != 0) {
     return Fail("modifiers_unsupported",
                 "Windows apps read Ctrl, Alt, Shift and Win from the real "
@@ -766,8 +782,10 @@ Reply PostKeys(DWORD pid, const EncodableList& codes, int64_t flags) {
   if (!window) return Fail("no_window", "That app has no open window.");
   HWND target = window;
   GUITHREADINFO thread{sizeof(GUITHREADINFO)};
-  if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &thread) &&
-      thread.hwndFocus) {
+  if (element_window) {
+    target = element_window;
+  } else if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &thread) &&
+             thread.hwndFocus) {
     target = thread.hwndFocus;
   }
   for (const EncodableValue& value : codes) {
@@ -957,7 +975,10 @@ void NativeBridge::Handle(const flutter::MethodCall<EncodableValue>& call,
     bool menu = BoolArg(args, "menu", false);
     RunOnAutomationThread([deliver, pid, id, menu] {
       IUIAutomationElement* element = CachedElement(pid, id);
-      deliver(element ? Press(element, menu) : StaleElement());
+      HWND before = GetForegroundWindow();
+      Reply reply = element ? Press(element, menu) : StaleElement();
+      KeepForeground(before);
+      deliver(reply);
     });
   } else if (method == "insertText") {
     DWORD pid = static_cast<DWORD>(IntArg(args, "pid", 0));
@@ -965,13 +986,37 @@ void NativeBridge::Handle(const flutter::MethodCall<EncodableValue>& call,
     bool has_id = HasInt(args, "id");
     int64_t id = IntArg(args, "id", -1);
     RunOnAutomationThread([deliver, pid, text, has_id, id] {
-      deliver(Insert(pid, text, has_id, id));
+      HWND before = GetForegroundWindow();
+      Reply reply = Insert(pid, text, has_id, id);
+      KeepForeground(before);
+      deliver(reply);
     });
   } else if (method == "postKeys") {
     const EncodableValue* codes = Arg(args, "keyCodes");
-    const auto* list = codes ? std::get_if<EncodableList>(codes) : nullptr;
-    answer(PostKeys(static_cast<DWORD>(IntArg(args, "pid", 0)),
-                    list ? *list : EncodableList(), IntArg(args, "flags", 0)));
+    EncodableList list;
+    if (auto l = codes ? std::get_if<EncodableList>(codes) : nullptr) list = *l;
+    DWORD pid = static_cast<DWORD>(IntArg(args, "pid", 0));
+    int64_t flags = IntArg(args, "flags", 0);
+    bool has_id = HasInt(args, "id");
+    int64_t id = IntArg(args, "id", -1);
+    // The element's window comes from the automation thread's cache.
+    RunOnAutomationThread([this, deliver, pid, list, flags, has_id, id] {
+      HWND element_window = nullptr;
+      if (has_id) {
+        IUIAutomationElement* element = CachedElement(pid, id);
+        if (!element) {
+          deliver(StaleElement());
+          return;
+        }
+        UIA_HWND handle = nullptr;
+        element->get_CurrentNativeWindowHandle(&handle);
+        element_window = static_cast<HWND>(handle);
+        if (!element_window) element->SetFocus();
+      }
+      PostToPlatform([this, deliver, pid, list, flags, element_window] {
+        deliver(PostKeys(pid, list, flags, element_window));
+      });
+    });
   } else if (method == "hidIdleSeconds") {
     ULONGLONG last = g_last_user_input.load();
     ULONGLONG now = GetTickCount64();

@@ -681,10 +681,13 @@ class DesktopController extends ChangeNotifier {
     final app = await _backgroundApp(args);
     if (app != null) {
       final combo = backgroundKeyCombination(keys);
+      final hasTarget = args['id'] != null || args['element'] != null;
+      final target = hasTarget ? await _backgroundElement(app, args) : null;
       await _checkApp(
           'press_keys', 'Press ${keys.map((k) => k.name).join(' + ')}',
           background: app);
-      await NativeBridge.postKeys(app.pid, combo.codes, combo.flags);
+      await NativeBridge.postKeys(app.pid, combo.codes, combo.flags,
+          id: target?.id);
       return ToolResult({
         'success': true,
         'message': 'Sent ${keys.map((k) => k.name).join(' + ')} to '
@@ -911,6 +914,16 @@ class DesktopController extends ChangeNotifier {
               'description': 'Send the keys only to this app, in the '
                   'background. Most standard apps accept them; some ignore '
                   'keys while they are not in front.',
+            },
+            'element': {
+              'type': 'string',
+              'description':
+                  'With "app": the control to send them to, e.g. "the search '
+                  'field"; otherwise the one with focus',
+            },
+            'id': {
+              'type': 'integer',
+              'description': 'With "app": element id from get_ui_tree'
             },
             'keys': {
               'type': 'array',

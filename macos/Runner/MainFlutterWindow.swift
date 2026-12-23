@@ -246,6 +246,18 @@ final class NativeBridge {
       let pid = pid_t(args?["pid"] as? Int ?? 0)
       let codes = args?["keyCodes"] as? [Int] ?? []
       let flags = CGEventFlags(rawValue: UInt64(args?["flags"] as? Int ?? 0))
+      // With "id", focus that element first (within its app only; the app
+      // does not come forward).
+      if let id = args?["id"] as? Int {
+        var element: AXUIElement?
+        axQueue.sync { element = self.cachedElement(pid, id) }
+        guard let target = element else {
+          result(staleElement())
+          return
+        }
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(30_000)
+      }
       // A private source keeps the user's own modifier keys out of it.
       let source = CGEventSource(stateID: .privateState)
       for code in codes {

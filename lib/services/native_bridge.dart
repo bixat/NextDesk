@@ -243,10 +243,16 @@ class NativeBridge {
       _channel.invokeMethod<String>(
           'insertText', {'pid': pid, 'text': text, if (id != null) 'id': id});
 
-  /// Sends key presses to [pid] only, with modifier [flags] held.
-  static Future<void> postKeys(int pid, List<int> keyCodes, int flags) =>
-      _channel.invokeMethod(
-          'postKeys', {'pid': pid, 'keyCodes': keyCodes, 'flags': flags});
+  /// Sends key presses to [pid] only, with modifier [flags] held; to
+  /// element [id] of its last tree read when given.
+  static Future<void> postKeys(int pid, List<int> keyCodes, int flags,
+          {int? id}) =>
+      _channel.invokeMethod('postKeys', {
+        'pid': pid,
+        'keyCodes': keyCodes,
+        'flags': flags,
+        if (id != null) 'id': id,
+      });
 
   /// Seconds since the user last used a real mouse, trackpad or keyboard.
   static Future<double> hidIdleSeconds() async =>

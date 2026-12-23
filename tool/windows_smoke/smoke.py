@@ -174,7 +174,7 @@ def main():
     check("background type_text succeeds", typed.get("success") is True)
     check("the text arrived", wait_for(lambda: title(test).endswith("hello"), 5), title(test))
 
-    keys = mcp.call("press_keys", {"app": "NDTest", "keys": ["x"]})
+    keys = mcp.call("press_keys", {"app": "NDTest", "element": '"Notes" field', "keys": ["x"]})
     check("background press_keys succeeds", keys.get("success") is True)
     check("the key arrived", wait_for(lambda: title(test).endswith("x"), 5), title(test))
 
