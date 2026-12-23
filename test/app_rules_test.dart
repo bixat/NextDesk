@@ -43,11 +43,11 @@ void main() {
     final back = AppRules.fromJson(rules.toJson());
     expect(back.defaultPolicy, AppPolicy.ask);
     expect(back.policyFor(name: 'Figma', bundleId: ''), AppPolicy.block);
-    expect(back.policyFor(name: 'Mail', bundleId: ''), AppPolicy.ask);
+    expect(back.policyFor(name: 'Telegram', bundleId: ''), AppPolicy.ask);
   });
 
   test('broken JSON gives the safe defaults', () {
-    expect(AppRules.fromJson('{nope').policyFor(name: 'Messages', bundleId: ''),
+    expect(AppRules.fromJson('{nope').policyFor(name: 'WhatsApp', bundleId: ''),
         AppPolicy.ask);
   });
 
