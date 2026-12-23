@@ -1,6 +1,6 @@
 # NextDesk
 
-**NextDesk** gives AI agents hands on your Mac: it controls the keyboard, mouse and screen, and finds buttons and fields precisely using the macOS accessibility tree and vision models trained for UI grounding.
+**NextDesk** gives AI agents hands on your Mac or Windows PC: it controls the keyboard, mouse and screen, and finds buttons and fields precisely using the system accessibility tree (macOS Accessibility, Windows UI Automation) and vision models trained for UI grounding.
 
 Use it in two ways:
 
@@ -17,17 +17,21 @@ Either way, every action appears in one activity log, and one button or hotkey s
 | --- | --- | --- |
 | MCP server for other agents | ✅ | Local HTTP, token protected |
 | Keyboard and mouse | ✅ | `bixat_key_mouse` 1.1: clicks, double clicks, drag, scroll, shortcuts |
-| Element finding: accessibility tree | ✅ | Exact positions for standard macOS controls |
+| Element finding: accessibility tree | ✅ | Exact positions for standard controls (macOS Accessibility, Windows UI Automation) |
+| Background mode | ✅ | Work in an app without taking your pointer; see below |
 | Element finding: vision | ✅ | Grounding models via OpenRouter; 10/10 on the synthetic test for every preset |
 | Built-in agent | ✅ | Tool calling via OpenRouter; sees its screenshots |
 | App permissions | ✅ | Allow / Ask first / Block per app; messaging, mail and terminals ask first |
-| Stop control | ✅ | Button and global hotkey ⌃⌥⌘. |
+| Stop control | ✅ | Button and global hotkey: ⌃⌥⌘. on macOS, Ctrl+Alt+Shift+. on Windows |
 | Task history | ✅ | Isar database |
 
 | Platform | Status |
 | --- | --- |
-| **macOS** | ✅ Supported |
-| **Windows / Linux** | ⚠️ Not yet: the accessibility tree, screenshots and permissions are macOS code |
+| **macOS** | ✅ Supported; signed and notarized |
+| **Windows** | ✅ Supported (Windows 10 1607 or later); tested end to end in CI (`tool/windows_smoke`). Not code-signed yet, so SmartScreen warns on first launch |
+| **Linux** | ⚠️ Not yet |
+
+**Windows differences:** no permissions to grant. Apps are named by their program (`Telegram`, `cmd`, `WindowsTerminal`), and those names are used for app rules. Store apps such as Calculator are found by their own program (`CalculatorApp`). In background mode, shortcuts with Ctrl, Alt, Shift or Win can't be sent (Windows apps read those from the real keyboard), and pressing a classic button may briefly move focus, after which NextDesk puts your window back in front.
 
 ## 📸 Screenshots
 
@@ -134,7 +138,7 @@ Tested while Dictionary stayed in front: 7 + 8 = 15 in Calculator, text and keys
 
 - **App permissions** (Agent connection): each app is **Allow**, **Ask first** or **Block**. Messaging, mail, terminals, System Settings and password apps start as **Ask first**: NextDesk shows the exact action (for example `Type "Hello…"` in Telegram) and waits for **Allow once**, **Allow for 10 min** or **Deny**. No answer within 90 seconds counts as Deny. The check uses the app that will actually receive the input, and refuses the action if it can't tell which app that is. Agents can never control NextDesk itself.
 - The server listens on `127.0.0.1` only, needs the bearer token on every request, and rejects requests from web pages (non-local `Origin`).
-- **Stop all control** (in Agent connection) or **⌃⌥⌘.** (Control-Option-Command-Period) in any app makes every acting tool refuse until you resume. Read-only tools keep working, so agents can report what they see.
+- **Stop all control** (in Agent connection) or **⌃⌥⌘.** (Control-Option-Command-Period; **Ctrl+Alt+Shift+.** on Windows) in any app makes every acting tool refuse until you resume. Read-only tools keep working, so agents can report what they see.
 - Every action, from any agent, is listed in the activity log.
 - **New token** (in Agent connection) disconnects every agent that has the old token.
 

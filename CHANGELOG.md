@@ -6,6 +6,7 @@
 - Actions that need the real mouse and keyboard wait until the user pauses (setting: **Working at the same time**, on by default).
 - A blue ring shows where an agent acted.
 - Benchmark against screenshot-only clicking in `tool/benchmark`, with results in the README.
+- **Windows support**: screen capture, the UI Automation tree, background mode, app rules with Windows app names, the agent cursor and the Ctrl+Alt+Shift+. stop shortcut. Built and tested end to end on GitHub's Windows runners, and part of the release.
 
 ## 2.0.0
 
