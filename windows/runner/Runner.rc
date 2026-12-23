@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "desktop_agent" "\0"
+            VALUE "CompanyName", "Bixat" "\0"
+            VALUE "FileDescription", "NextDesk" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "desktop_agent" "\0"
+            VALUE "InternalName", "NextDesk" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2025 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "desktop_agent.exe" "\0"
-            VALUE "ProductName", "desktop_agent" "\0"
+            VALUE "OriginalFilename", "NextDesk.exe" "\0"
+            VALUE "ProductName", "NextDesk" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

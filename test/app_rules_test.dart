@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nextdesk/services/app_rules.dart';
 
@@ -6,7 +8,10 @@ void main() {
     final rules = AppRules.defaults;
     expect(rules.policyFor(name: 'Telegram', bundleId: 'ru.keepcoder.Telegram'),
         AppPolicy.ask);
-    expect(rules.policyFor(name: 'Terminal', bundleId: 'com.apple.Terminal'),
+    expect(
+        Platform.isWindows
+            ? rules.policyFor(name: 'powershell', bundleId: 'powershell.exe')
+            : rules.policyFor(name: 'Terminal', bundleId: 'com.apple.Terminal'),
         AppPolicy.ask);
     expect(rules.policyFor(name: 'TextEdit', bundleId: 'com.apple.TextEdit'),
         AppPolicy.allow);
@@ -38,11 +43,11 @@ void main() {
     final back = AppRules.fromJson(rules.toJson());
     expect(back.defaultPolicy, AppPolicy.ask);
     expect(back.policyFor(name: 'Figma', bundleId: ''), AppPolicy.block);
-    expect(back.policyFor(name: 'Mail', bundleId: ''), AppPolicy.ask);
+    expect(back.policyFor(name: 'Telegram', bundleId: ''), AppPolicy.ask);
   });
 
   test('broken JSON gives the safe defaults', () {
-    expect(AppRules.fromJson('{nope').policyFor(name: 'Messages', bundleId: ''),
+    expect(AppRules.fromJson('{nope').policyFor(name: 'WhatsApp', bundleId: ''),
         AppPolicy.ask);
   });
 

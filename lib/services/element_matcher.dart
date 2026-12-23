@@ -83,3 +83,28 @@ UiElement? matchUiElement(String description, List<UiElement> elements) {
   if (best == null || tie || bestScore < 1.5) return null;
   return best;
 }
+
+/// The element under the screen point [x],[y]: the smallest one whose frame
+/// contains it, preferring controls over containers. Null when none does.
+UiElement? elementAt(int x, int y, List<UiElement> elements) {
+  const containers = {'Window', 'Group', 'ScrollArea', 'SplitGroup', 'Toolbar',
+      'MenuBar', 'Table', 'Outline', 'List', 'TabGroup', 'Unknown'};
+  UiElement? best;
+  int? bestArea;
+  var bestIsControl = false;
+  for (final e in elements) {
+    if ((x - e.x).abs() * 2 > e.width || (y - e.y).abs() * 2 > e.height) {
+      continue;
+    }
+    final isControl = !containers.contains(e.role);
+    final area = e.width * e.height;
+    if (best == null ||
+        (isControl && !bestIsControl) ||
+        (isControl == bestIsControl && area < bestArea!)) {
+      best = e;
+      bestArea = area;
+      bestIsControl = isControl;
+    }
+  }
+  return best;
+}

@@ -17,6 +17,7 @@ class ConfigService extends ChangeNotifier {
   static const String _keyGroundingModel = 'grounding_model';
   static const String _keyGroundingFormat = 'grounding_format';
   static const String _keyMcpEnabled = 'mcp_enabled';
+  static const String _keyWaitForUser = 'wait_for_user_idle';
   static const String _keyMcpPort = 'mcp_port';
   static const String _keyMcpToken = 'mcp_token';
   static const String _keyAppRules = 'app_rules';
@@ -40,6 +41,7 @@ class ConfigService extends ChangeNotifier {
   String _groundingModel = GroundingModel.defaultModel.id;
   CoordinateFormat _groundingFormat = GroundingModel.defaultModel.format;
   bool _mcpEnabled = false;
+  bool _waitForUser = true;
   int _mcpPort = defaultMcpPort;
   String _mcpToken = '';
   AppRules _appRules = AppRules.defaults;
@@ -80,6 +82,7 @@ class ConfigService extends ChangeNotifier {
       orElse: () => GroundingModel.defaultModel.format,
     );
     _mcpEnabled = _prefs!.getBool(_keyMcpEnabled) ?? false;
+    _waitForUser = _prefs!.getBool(_keyWaitForUser) ?? true;
     _mcpPort = _prefs!.getInt(_keyMcpPort) ?? defaultMcpPort;
     _mcpToken = _prefs!.getString(_keyMcpToken) ?? '';
     _appRules = AppRules.fromJson(_prefs!.getString(_keyAppRules));
@@ -102,6 +105,10 @@ class ConfigService extends ChangeNotifier {
   String get agentModel => _agentModel;
   String get groundingModelId => _groundingModel;
   bool get mcpEnabled => _mcpEnabled;
+
+  /// Actions that take the real mouse and keyboard wait until the user has
+  /// stopped using them for a moment. Background actions never wait.
+  bool get waitForUser => _waitForUser;
   int get mcpPort => _mcpPort;
   String get mcpToken => _mcpToken;
   AppRules get appRules => _appRules;
@@ -181,6 +188,12 @@ class ConfigService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setWaitForUser(bool value) async {
+    _waitForUser = value;
+    await _prefs?.setBool(_keyWaitForUser, value);
+    notifyListeners();
+  }
+
   Future<void> setMcpPort(int value) async {
     _mcpPort = value;
     await _prefs?.setInt(_keyMcpPort, value);
@@ -208,6 +221,7 @@ class ConfigService extends ChangeNotifier {
     _groundingModel = GroundingModel.defaultModel.id;
     _groundingFormat = GroundingModel.defaultModel.format;
     _mcpEnabled = false;
+    _waitForUser = true;
     _mcpPort = defaultMcpPort;
     _appRules = AppRules.defaults;
 

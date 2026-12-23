@@ -38,17 +38,27 @@ class ScreenCaptureService {
   /// Captures the primary display. [jpegQuality] is 0.0 to 1.0.
   Future<ScreenFrame> capture({double jpegQuality = 0.8}) async {
     final screen = await NativeBridge.getScreenInfo();
-    final bytes = await _captureMainDisplay();
-    if (bytes == null) {
-      throw StateError(
-          'The screen could not be captured. Check that NextDesk has the '
-          'Screen Recording permission in System Settings.');
+    final raw = Platform.isWindows ? await NativeBridge.captureScreen() : null;
+    final bytes = Platform.isWindows ? null : await _captureMainDisplay();
+    if (bytes == null && raw == null) {
+      throw StateError(Platform.isWindows
+          ? 'The screen could not be captured.'
+          : 'The screen could not be captured. Check that NextDesk has the '
+              'Screen Recording permission in System Settings.');
     }
 
     final target = groundingImageSize(screen.width, screen.height);
     final quality = (jpegQuality.clamp(0.1, 1.0) * 100).round();
     final encoded = await Isolate.run(() {
-      final decoded = img.decodeImage(bytes);
+      final decoded = raw != null
+          ? img.Image.fromBytes(
+              width: raw.width,
+              height: raw.height,
+              bytes: raw.bytes.buffer,
+              bytesOffset: raw.bytes.offsetInBytes,
+              numChannels: 4,
+              order: img.ChannelOrder.bgra)
+          : img.decodeImage(bytes!);
       if (decoded == null) throw StateError('Screenshot could not be decoded');
       final resized = img.copyResize(decoded,
           width: target.width,
