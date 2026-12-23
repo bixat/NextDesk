@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -79,8 +80,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
           const SizedBox(height: AppTheme.spaceMd),
           _serverCard(config, server),
           const SizedBox(height: AppTheme.spaceMd),
-          _permissionsCard(),
-          const SizedBox(height: AppTheme.spaceMd),
+          // Windows needs no permissions for this.
+          if (!Platform.isWindows) ...[
+            _permissionsCard(),
+            const SizedBox(height: AppTheme.spaceMd),
+          ],
           _appRulesCard(config),
           const SizedBox(height: AppTheme.spaceMd),
           _setupCard(config, server),
@@ -161,7 +165,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 ? 'Control is paused. Agents can still look at the screen but '
                     'cannot click or type.'
                 : 'Agents can control the keyboard and mouse. '
-                    'Press ⌃⌥⌘. (Control-Option-Command-Period) in any app '
+                    'Press ${NativeBridge.stopHotkeyLabel} in any app '
                     'to stop them.',
             style: const TextStyle(color: AppTheme.textSecondary),
           ),
@@ -519,7 +523,8 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
             cursor, mask(cursor)),
         snippet(
             'Claude Desktop',
-            'Add to claude_desktop_config.json (needs Node.js for mcp-remote).',
+            'Add to claude_desktop_config.json (needs Node.js for '
+            'mcp-remote). On Windows it is in %APPDATA%\\Claude.',
             claudeDesktop,
             mask(claudeDesktop)),
       ]),

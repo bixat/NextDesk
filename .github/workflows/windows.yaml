@@ -1,0 +1,69 @@
+# Builds NextDesk for Windows and checks it on a real Windows desktop:
+# screen capture, UI Automation, background actions, real typing and the
+# stop shortcut (tool/windows_smoke/smoke.py).
+name: Windows
+
+on:
+  push:
+    branches: [master, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test
+      - run: flutter build windows --release
+
+      - name: Smoke test on the desktop
+        shell: pwsh
+        run: |
+          # A throwaway profile for this runner: server on, a random token,
+          # and no "Ask first" rules (nobody is there to answer them).
+          $token = [guid]::NewGuid().ToString('N')
+          $dir = Join-Path $env:APPDATA 'Bixat\NextDesk'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @{
+            'flutter.mcp_enabled' = $true
+            'flutter.mcp_token' = $token
+            'flutter.app_rules' = '{"default":"allow","rules":{}}'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dir 'shared_preferences.json')
+          $app = Start-Process -PassThru build\windows\x64\runner\Release\NextDesk.exe
+          $env:NEXTDESK_TOKEN = $token
+          python tool\windows_smoke\smoke.py smoke-output
+          $code = $LASTEXITCODE
+          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+          if ($code -ne 0) {
+            Get-ChildItem -Recurse $env:APPDATA -Filter shared_preferences.json -ErrorAction SilentlyContinue | Select-Object FullName
+          }
+          exit $code
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-screenshot
+          path: smoke-output
+          if-no-files-found: ignore
+
+      - name: Package
+        run: |
+          Copy-Item (vswhere -latest -find 'VC\Redist\MSVC\*\x64\*\msvcp140.dll') build\windows\x64\runner\Release
+          Copy-Item (vswhere -latest -find 'VC\Redist\MSVC\*\x64\*\vcruntime140.dll') build\windows\x64\runner\Release
+          Copy-Item (vswhere -latest -find 'VC\Redist\MSVC\*\x64\*\vcruntime140_1.dll') build\windows\x64\runner\Release
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath NextDeskWindows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NextDeskWindows
+          path: NextDeskWindows.zip

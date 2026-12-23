@@ -4,7 +4,7 @@ project(desktop_agent LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "desktop_agent")
+set(BINARY_NAME "NextDesk")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

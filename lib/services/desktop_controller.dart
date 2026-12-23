@@ -8,7 +8,7 @@ import 'app_rules.dart';
 import 'config_service.dart';
 import 'element_matcher.dart';
 import 'key_names.dart';
-import 'mac_key_codes.dart';
+import 'platform_key_codes.dart';
 import 'native_bridge.dart';
 import 'screen_capture_service.dart';
 import 'vision_service.dart';
@@ -680,7 +680,7 @@ class DesktopController extends ChangeNotifier {
     final keys = parseKeys(names);
     final app = await _backgroundApp(args);
     if (app != null) {
-      final combo = macKeyCombination(keys);
+      final combo = backgroundKeyCombination(keys);
       await _checkApp(
           'press_keys', 'Press ${keys.map((k) => k.name).join(' + ')}',
           background: app);

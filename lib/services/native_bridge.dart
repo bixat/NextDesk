@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 
 /// Size of the primary display in points (the space mouse events use) and its
@@ -117,15 +119,35 @@ class AppInfo {
   bool get isKnown => pid != 0;
 }
 
-/// Calls into the macOS code in `macos/Runner/MainFlutterWindow.swift`.
+/// Calls into the native code: `macos/Runner/MainFlutterWindow.swift` on
+/// macOS, `windows/runner/native_bridge.cpp` on Windows.
 class NativeBridge {
   static const _channel = MethodChannel('nextdesk/native');
 
-  /// Calls [onStop] when the user presses Control-Option-Command-Period.
+  /// Calls [onStop] when the user presses the stop shortcut
+  /// ([stopHotkeyLabel]).
   static void listenForStopHotkey(void Function() onStop) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'stopHotkey') onStop();
     });
+  }
+
+  /// The stop shortcut as shown to the user.
+  static String get stopHotkeyLabel => Platform.isWindows
+      ? 'Ctrl+Alt+Shift+. (period)'
+      : '⌃⌥⌘. (Control-Option-Command-Period)';
+
+  /// Windows only: the primary display as top-down BGRA pixels.
+  static Future<({int width, int height, Uint8List bytes})?>
+      captureScreen() async {
+    final map =
+        await _channel.invokeMapMethod<String, Object?>('captureScreen');
+    if (map == null) return null;
+    return (
+      width: map['width'] as int,
+      height: map['height'] as int,
+      bytes: map['bytes'] as Uint8List,
+    );
   }
 
   static Future<ScreenInfo> getScreenInfo() async {

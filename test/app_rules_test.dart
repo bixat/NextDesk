@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nextdesk/services/app_rules.dart';
 
@@ -6,7 +8,10 @@ void main() {
     final rules = AppRules.defaults;
     expect(rules.policyFor(name: 'Telegram', bundleId: 'ru.keepcoder.Telegram'),
         AppPolicy.ask);
-    expect(rules.policyFor(name: 'Terminal', bundleId: 'com.apple.Terminal'),
+    expect(
+        Platform.isWindows
+            ? rules.policyFor(name: 'powershell', bundleId: 'powershell.exe')
+            : rules.policyFor(name: 'Terminal', bundleId: 'com.apple.Terminal'),
         AppPolicy.ask);
     expect(rules.policyFor(name: 'TextEdit', bundleId: 'com.apple.TextEdit'),
         AppPolicy.allow);

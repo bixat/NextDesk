@@ -2,7 +2,7 @@ import 'package:bixat_key_mouse/bixat_key_mouse.dart';
 import 'package:nextdesk/services/desktop_controller.dart';
 import 'package:nextdesk/services/element_matcher.dart';
 import 'package:nextdesk/services/key_names.dart';
-import 'package:nextdesk/services/mac_key_codes.dart';
+import 'package:nextdesk/services/platform_key_codes.dart';
 import 'package:nextdesk/services/native_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -46,6 +46,30 @@ void main() {
       expect(() => macKeyCombination([UniversalKey.mute]),
           throwsArgumentError);
       expect(() => macKeyCombination(parseKeys(['cmd'])), throwsArgumentError);
+    });
+  });
+
+  group('windowsKeyCombination', () {
+    test('maps keys to virtual-key codes', () {
+      expect(windowsKeyCombination(parseKeys(['a'])).codes, [0x41]);
+      expect(windowsKeyCombination(parseKeys(['z'])).codes, [0x5A]);
+      expect(windowsKeyCombination(parseKeys(['0'])).codes, [0x30]);
+      expect(windowsKeyCombination(parseKeys(['enter'])).codes, [0x0D]);
+      expect(windowsKeyCombination(parseKeys(['backspace'])).codes, [0x08]);
+      expect(windowsKeyCombination(parseKeys(['f12'])).codes, [0x7B]);
+      expect(windowsKeyCombination(parseKeys(['arrowLeft'])).codes, [0x25]);
+    });
+
+    test('reports modifiers as flags', () {
+      final c = windowsKeyCombination(parseKeys(['ctrl', 'shift', 's']));
+      expect(c.codes, [0x53]);
+      expect(c.flags, 2 | 1);
+    });
+
+    test('covers the same keys as macOS, except fn', () {
+      for (final key in macKeyCodes.keys) {
+        expect(windowsKeyCodes[key], isNotNull, reason: key.name);
+      }
     });
   });
 
